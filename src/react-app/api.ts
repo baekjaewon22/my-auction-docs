@@ -1565,8 +1565,14 @@ export const api = {
       request<{ pending_sales: import('./types').SalesRecord[]; settlement_deposits: any[] }>('/accounting/card-settlements/list' + (month ? '?month=' + month : '')),
     confirmCardSettlement: (id: string, data: { settlement_date?: string; settlement_amount?: number; staging_id?: string; note?: string }) =>
       request<{ success: boolean; sales_id: string; settlement_amount: number; fee_amount: number; settlement_date: string }>('/accounting/card-settlements/' + id + '/confirm', { method: 'POST', body: JSON.stringify(data) }),
+    session2Draft: () =>
+      request<{ session: any | null; updated_at: string }>('/accounting/session2/draft'),
+    saveSession2Draft: (session: any) =>
+      request<{ success: boolean }>('/accounting/session2/draft', { method: 'PUT', body: JSON.stringify({ session }) }),
+    clearSession2Draft: () =>
+      request<{ success: boolean }>('/accounting/session2/draft', { method: 'DELETE' }),
     commitSession2: (data: { batch_hash: string; file_name?: string; rows: any[] }) =>
-      request<{ success: boolean; batch_id: string; source_inserted: number; source_skipped: number; reconciliation_upserted: number; ledger_inserted: number; ledger_skipped: number }>('/accounting/session2/commit', { method: 'POST', body: JSON.stringify(data) }),
+      request<{ success: boolean; batch_id: string; source_inserted: number; source_skipped: number; reconciliation_upserted: number; ledger_inserted: number; ledger_skipped: number; matched_sales: number; unmatched_income: number; card_duplicates: number }>('/accounting/session2/commit', { method: 'POST', body: JSON.stringify(data) }),
     createSession2LedgerRow: (data: Record<string, unknown>) =>
       request<{ success: boolean; id: string }>('/accounting/session2/ledger-row', { method: 'POST', body: JSON.stringify(data) }),
     updateSession2LedgerRow: (id: string, data: Record<string, unknown>) =>

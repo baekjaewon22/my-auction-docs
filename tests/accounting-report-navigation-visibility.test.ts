@@ -36,8 +36,36 @@ test('report cards are filtered by the shared per-user access helper', () => {
 
   assert.match(review, /if \(card\.kind\) return canAccessAccountingReportKindForUser\(card\.kind, user\)/);
   assert.match(review, /if \(!canAccessAccountingReportsForUser\(user\)\) return false/);
+  assert.match(review, /api\.accounting\.commitSession2/);
+  assert.match(review, /crypto\.subtle\.digest\('SHA-256'/);
+  assert.match(review, /onClick=\{commitToLedger\}/);
+  assert.match(review, /source_key: sourceKey/);
   assert.match(hub, /if \(!canAccessAccountingReportsForUser\(user\)\) \{\s*return <Navigate to="\/accounting-session2" replace \/>/);
   assert.match(hub, /reportKinds\.map\(\(kind\) =>/);
+});
+
+test('check-card parser creates the source key required by the session2 commit API', () => {
+  const parser = section('async function parseWorkbook', 'function AccountingWorkflowNav');
+
+  assert.match(parser, /source_key: `checkCard:/);
+  assert.match(parser, /transaction_at: transactionAt/);
+  assert.match(parser, /Number\(row\.amount \|\| 0\) !== 0/);
+  assert.match(parser, /유효한 체크카드 거래를 찾지 못했습니다/);
+  assert.match(parser, /detectWorkbookKind\(rawRows\)/);
+  assert.match(parser, /통장 거래내역으로 감지됐습니다/);
+});
+
+test('upload zones support real drag-and-drop, repeat selection, and automatic engine import', () => {
+  const upload = section('function UploadBox', 'function PreviewTable');
+  const engine = section('export function AccountingClassificationEngine', 'export function AccountingSessionRules');
+
+  assert.match(upload, /onDrop=\{\(event\) =>/);
+  assert.match(upload, /event\.dataTransfer\.files\?\.\[0\]/);
+  assert.match(upload, /input\.value = ''/);
+  assert.match(engine, /const importIntoEngine = async/);
+  assert.match(engine, /const parsed = await parseWorkbook\(file\)/);
+  assert.match(engine, /onDrop=\{handleEngineDrop\}/);
+  assert.match(engine, /통장\/체크카드를 자동으로 구분합니다/);
 });
 
 test('direct report URLs normalize before loading or rendering a forbidden report kind', () => {

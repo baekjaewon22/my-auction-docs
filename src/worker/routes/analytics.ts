@@ -34,6 +34,8 @@ function buildExpenseSourceSql(includeSessionLedger: boolean) {
         branch,
         '분류엔진' AS source
       FROM accounting_ledger_entries
+      JOIN accounting_source_rows ON accounting_source_rows.id = accounting_ledger_entries.source_row_id
+      JOIN accounting_import_batches ON accounting_import_batches.id = accounting_source_rows.batch_id AND accounting_import_batches.status = 'confirmed'
       WHERE ledger_type IN ('expense', 'expense_refund')
         AND entry_date >= ?
     `);
@@ -44,6 +46,7 @@ function buildExpenseSourceSql(includeSessionLedger: boolean) {
       SELECT 1
       FROM accounting_ledger_entries le
       JOIN accounting_source_rows sr ON sr.id = le.source_row_id
+      JOIN accounting_import_batches ib ON ib.id = sr.batch_id AND ib.status = 'confirmed'
       WHERE le.ledger_type IN ('expense', 'expense_refund')
         AND sr.source_type = 'checkCard'
         AND substr(sr.transaction_at, 1, 10) = ct.transaction_date

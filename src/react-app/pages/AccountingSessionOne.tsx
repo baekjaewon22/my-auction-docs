@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useId, useMemo, useState } from 'react';
-import { Link, Navigate, useSearchParams } from 'react-router-dom';
+import type { DragEvent } from 'react';
+import { Link, Navigate, useNavigate, useSearchParams } from 'react-router-dom';
 import { ArrowRight, FileDown, HelpCircle, Printer, UploadCloud } from 'lucide-react';
 import { api } from '../api';
 import { useAuthStore } from '../store';
@@ -40,6 +41,7 @@ const LABOR_COST_EXTRA_USER_IDS = ['2b6b3606-e425-4361-a115-9283cfef842f'];
 const PROFIT_LOSS_EXTRA_USER_IDS = ['2b6b3606-e425-4361-a115-9283cfef842f'];
 const REPORT_BRANCHES = ['전체', ...CANONICAL_BRANCHES];
 const BRANCH_OPTIONS = [...CANONICAL_BRANCHES];
+let sessionDraftSaveTimer: number | undefined;
 
 const ACCOUNTING_REPORT_META: Record<AccountingReportKind, { title: string; desc: string; path: string }> = {
   sales: { title: '실적/매출 장부', desc: '업무성과와 매출 분류 건을 실적관리 양식으로 확인합니다.', path: '/accounting-session2/reports/sales' },
@@ -259,6 +261,30 @@ function writeSession(session: Record<UploadKind, ParsedUpload | null>) {
     };
     localStorage.setItem(SESSION_KEY, JSON.stringify(fallback));
   }
+  window.clearTimeout(sessionDraftSaveTimer);
+  sessionDraftSaveTimer = window.setTimeout(() => {
+    void api.accounting.saveSession2Draft(compact).catch(() => undefined);
+  }, 400);
+}
+
+function hydrateSessionDraft(setSession: (session: Record<UploadKind, ParsedUpload | null>) => void) {
+  let cancelled = false;
+  void api.accounting.session2Draft()
+    .then((result) => {
+      if (cancelled) return;
+      if (result.session && (result.session.bank || result.session.checkCard)) {
+        const session = result.session as Record<UploadKind, ParsedUpload | null>;
+        setSession(session);
+        localStorage.setItem(SESSION_KEY, JSON.stringify(session));
+        return;
+      }
+      const localSession = readSession();
+      if (localSession.bank || localSession.checkCard) {
+        void api.accounting.saveSession2Draft(shrinkSession(localSession)).catch(() => undefined);
+      }
+    })
+    .catch(() => undefined);
+  return () => { cancelled = true; };
 }
 
 function readAutoMatchLog(): Record<UploadKind, string> {
@@ -324,12 +350,30 @@ function getVisibleAccountingReportKinds(user?: { id?: string; role?: string } |
     .filter((kind) => canAccessAccountingReportKindForUser(kind, user));
 }
 
-async function parseWorkbook(file: File, kind: UploadKind): Promise<ParsedUpload> {
+function detectWorkbookKind(rawRows: any[][]): UploadKind {
+  const sample = rawRows.filter((row) => row.some((cell) => normalizeText(cell))).slice(0, 30);
+  const isNumericCell = (value: unknown) => typeof value === 'number'
+    || /^-?[\d,]+(?:\.\d+)?$/.test(normalizeText(value));
+  const bankRows = sample.filter((row) => (
+    /\d{4}[.-]\d{1,2}[.-]\d{1,2}/.test(normalizeText(row[0]))
+    && isNumericCell(row[2])
+    && isNumericCell(row[3])
+    && isNumericCell(row[5])
+  )).length;
+  return bankRows >= Math.max(2, Math.ceil(sample.length * 0.3)) ? 'bank' : 'checkCard';
+}
+
+async function parseWorkbook(file: File, requestedKind?: UploadKind): Promise<ParsedUpload> {
   const XLSX = await import('xlsx');
   const buffer = await file.arrayBuffer();
   const workbook = XLSX.read(buffer, { type: 'array', cellDates: false });
   const sheet = workbook.Sheets[workbook.SheetNames[0]];
   const rawRows = XLSX.utils.sheet_to_json<any[]>(sheet, { header: 1, defval: '' });
+  const detectedKind = detectWorkbookKind(rawRows);
+  if (requestedKind === 'checkCard' && detectedKind === 'bank') {
+    throw new Error('이 파일은 체크카드 전용 명세가 아니라 통장 거래내역으로 감지됐습니다. 통장 거래내역 칸에 올리거나 분류엔진의 자동 인식 업로드를 이용해 주세요.');
+  }
+  const kind = requestedKind || detectedKind;
   const rows = rawRows
     .filter((row) => row.some((cell) => normalizeText(cell)))
     .map((row, index) => {
@@ -357,17 +401,27 @@ async function parseWorkbook(file: File, kind: UploadKind): Promise<ParsedUpload
       }
       const cardText = normalizeText(row.join(' '));
       const cardLast4 = (cardText.match(/(\d{4})(?!.*\d{4})/) || [])[1] || '';
+      const transactionAt = formatTransactionDate(row[0]);
+      const merchant = row[5] || row[4] || row[2];
+      const amount = -Math.abs(toNumber(row[6] || row[5] || row[3]));
       return {
         id: `${kind}-${index}`,
         source_type: 'checkCard',
-        date: formatTransactionDate(row[0]),
-        transaction_at: formatTransactionDate(row[0]),
+        source_key: `checkCard:${transactionAt}:${cardLast4}:${normalizeText(merchant)}:${Math.abs(amount)}:${index}`,
+        date: transactionAt,
+        transaction_at: transactionAt,
         card_last4: cardLast4,
-        merchant: row[5] || row[4] || row[2],
-        amount: -Math.abs(toNumber(row[6] || row[5] || row[3])),
+        merchant,
+        amount,
         raw: row,
       };
-    });
+    })
+    .filter((row) => normalizeText(row.transaction_at || row.date) && Number(row.amount || 0) !== 0);
+  if (!rows.length) {
+    throw new Error(kind === 'checkCard'
+      ? '유효한 체크카드 거래를 찾지 못했습니다. 체크카드 원본 파일인지 확인해 주세요.'
+      : '유효한 통장 거래를 찾지 못했습니다. 통장 거래내역 원본 파일인지 확인해 주세요.');
+  }
   return {
     kind,
     fileName: file.name,
@@ -415,8 +469,10 @@ function AccountingWorkflowNav({ current }: { current: string }) {
 function UploadBox({ kind, title }: { kind: UploadKind; title: string }) {
   const [session, setSession] = useState(readSession);
   const [busy, setBusy] = useState(false);
+  const [dragging, setDragging] = useState(false);
   const [error, setError] = useState('');
   const data = session[kind];
+  useEffect(() => hydrateSessionDraft(setSession), []);
   const onFile = async (file?: File) => {
     if (!file) return;
     setBusy(true);
@@ -436,10 +492,23 @@ function UploadBox({ kind, title }: { kind: UploadKind; title: string }) {
     <section className="card accounting-upload-card">
       <h3>{title}</h3>
       <p>{kind === 'bank' ? 'original.xlsx 양식의 통장 거래내역을 업로드합니다.' : 'originalcheck.xls 양식의 체크카드 사용내역을 업로드합니다.'}</p>
-      <label className="accounting-upload-zone">
+      <label
+        className={`accounting-upload-zone ${dragging ? 'dragging' : ''}`}
+        onDragEnter={(event) => { event.preventDefault(); setDragging(true); }}
+        onDragOver={(event) => { event.preventDefault(); setDragging(true); }}
+        onDragLeave={(event) => { event.preventDefault(); setDragging(false); }}
+        onDrop={(event) => {
+          event.preventDefault();
+          setDragging(false);
+          void onFile(event.dataTransfer.files?.[0]);
+        }}
+      >
         <UploadCloud size={24} />
         <span>{busy ? '읽는 중...' : data ? data.fileName : '클릭하거나 파일을 끌어다 놓으세요'}</span>
-        <input type="file" accept=".xlsx,.xls,.csv" hidden onChange={(event) => onFile(event.target.files?.[0])} />
+        <input type="file" accept=".xlsx,.xls,.csv" hidden onChange={(event) => {
+          const input = event.currentTarget;
+          void onFile(input.files?.[0]).finally(() => { input.value = ''; });
+        }} />
       </label>
       {error && <div className="accounting-auto-status warning">{error}</div>}
       {data && (
@@ -830,6 +899,8 @@ export function AccountingCheckCardUpload() {
 export function AccountingClassificationEngine() {
   const [session, setSession] = useState(readSession);
   const [kind, setKind] = useState<UploadKind>('bank');
+  const [importing, setImporting] = useState(false);
+  const [importDragging, setImportDragging] = useState(false);
   const [page, setPage] = useState(1);
   const [cardRules, setCardRules] = useState<CardAssignmentRule[]>([]);
   const [keywordRules, setKeywordRules] = useState<MerchantKeywordRule[]>([]);
@@ -853,6 +924,8 @@ export function AccountingClassificationEngine() {
     ...(session.bank?.rows || []).map((row) => row.owner_name),
     ...(session.checkCard?.rows || []).map((row) => row.owner_name),
   ].map((value) => normalizeText(value)).filter(Boolean)), [cardRules, session]);
+
+  useEffect(() => hydrateSessionDraft(setSession), []);
 
   useEffect(() => {
     let cancelled = false;
@@ -883,6 +956,32 @@ export function AccountingClassificationEngine() {
   const changeKind = (next: UploadKind) => {
     setKind(next);
     setPage(1);
+  };
+
+  const importIntoEngine = async (file?: File) => {
+    if (!file || importing) return;
+    setImporting(true);
+    setMatchStatus('엑셀 형식을 확인하고 있습니다...');
+    try {
+      const parsed = await parseWorkbook(file);
+      const next = { ...session, [parsed.kind]: parsed } as Record<UploadKind, ParsedUpload | null>;
+      setSession(next);
+      writeSession(next);
+      setKind(parsed.kind);
+      setPage(1);
+      setMatchStatus(`${parsed.kind === 'bank' ? '통장 거래내역' : '체크카드 사용내역'}으로 자동 인식하여 ${parsed.rowCount.toLocaleString()}건을 추가했습니다.`);
+    } catch (error: any) {
+      setMatchStatus(error?.message || '엑셀 파일을 읽지 못했습니다.');
+    } finally {
+      setImporting(false);
+      setImportDragging(false);
+    }
+  };
+
+  const handleEngineDrop = (event: DragEvent<HTMLElement>) => {
+    event.preventDefault();
+    setImportDragging(false);
+    void importIntoEngine(event.dataTransfer.files?.[0]);
   };
 
   const updateRow = (targetRow: any, patch: Record<string, string>) => {
@@ -968,7 +1067,15 @@ export function AccountingClassificationEngine() {
   };
 
   return (
-    <div className="page accounting-session-page">
+    <div
+      className="page accounting-session-page"
+      onDragEnter={(event) => { event.preventDefault(); setImportDragging(true); }}
+      onDragOver={(event) => { event.preventDefault(); setImportDragging(true); }}
+      onDragLeave={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setImportDragging(false);
+      }}
+      onDrop={handleEngineDrop}
+    >
       <div className="page-header">
         <div>
           <h2>분류엔진</h2>
@@ -981,6 +1088,14 @@ export function AccountingClassificationEngine() {
         </div>
       </div>
       <AccountingWorkflowNav current="engine" />
+      <label className={`accounting-upload-zone accounting-engine-direct-upload ${importDragging ? 'dragging' : ''}`}>
+        <UploadCloud size={24} />
+        <span>{importing ? '엑셀을 읽는 중...' : '거래내역 엑셀을 여기에 끌어다 놓거나 클릭하세요. 통장/체크카드를 자동으로 구분합니다.'}</span>
+        <input type="file" accept=".xlsx,.xls,.csv" hidden disabled={importing} onChange={(event) => {
+          const input = event.currentTarget;
+          void importIntoEngine(input.files?.[0]).finally(() => { input.value = ''; });
+        }} />
+      </label>
       {matchStatus && <div className={`accounting-auto-status ${matchStatus.includes('못했습니다') || matchStatus.includes('없습니다') ? 'warning' : ''}`}>{matchStatus}</div>}
 
       <div className="accounting-session2-kpis">
@@ -1054,7 +1169,11 @@ export function AccountingSessionRules() {
 
 export function AccountingSessionTwo() {
   const user = useAuthStore((state) => state.user);
-  const [session] = useState(readSession);
+  const navigate = useNavigate();
+  const [session, setSession] = useState(readSession);
+  const [committing, setCommitting] = useState(false);
+  const [commitStatus, setCommitStatus] = useState('');
+  useEffect(() => hydrateSessionDraft(setSession), []);
   const outputCardCandidates: Array<{ title: string; desc: string; path: string; kind?: AccountingReportKind; restricted?: boolean }> = [
     { title: '실적/매출 장부', desc: '매출 분류 내역 출력', path: '/accounting-session2/reports/sales', kind: 'sales' },
     { title: '지출/거래 원장', desc: '지출 원장 출력', path: '/accounting-session2/reports/expense', kind: 'expense' },
@@ -1070,14 +1189,84 @@ export function AccountingSessionTwo() {
     return !card.restricted || canAccessLaborCostReportForUser(user);
   });
   const rows = [...(session.bank?.rows || []), ...(session.checkCard?.rows || [])];
+  const commitRows = rows.map((row, index) => {
+    const sourceType = row.source_type === 'checkCard' ? 'checkCard' : 'bank';
+    const transactionAt = normalizeText(row.transaction_at || row.date);
+    const amount = Number(row.amount || 0);
+    const merchantName = normalizeText(row.merchant_name || row.merchant || row.counterparty || row.description);
+    const sourceKey = normalizeText(row.source_key) || [
+      sourceType,
+      transactionAt,
+      normalizeCardLast4(row.card_last4 || row.card_number),
+      merchantName,
+      amount,
+      index,
+    ].join(':');
+    return {
+      ...row,
+      source_type: sourceType,
+      source_key: sourceKey,
+      row_index: index,
+      transaction_at: transactionAt,
+      amount,
+      merchant_name: merchantName,
+      description: normalizeText(row.description || row.counterparty || row.merchant),
+      card_last4: normalizeCardLast4(row.card_last4 || row.card_number),
+      ledger_policy: normalizeText(row.ledger_policy) || (sourceType === 'checkCard' || amount < 0 ? '지출원장' : '매출원장'),
+    };
+  }).filter((row) => row.transaction_at && row.amount !== 0);
+  const skippedRows = rows.length - commitRows.length;
+
+  const commitToLedger = async () => {
+    if (!commitRows.length || committing) {
+      setCommitStatus('반영할 유효 거래가 없습니다. 거래일과 금액을 확인해 주세요.');
+      return;
+    }
+    const missingCategory = commitRows.filter((row) => !normalizeText(row.category)).length;
+    const warning = [
+      missingCategory ? `미분류 ${missingCategory.toLocaleString()}건` : '',
+      skippedRows ? `거래일/금액 누락 ${skippedRows.toLocaleString()}건 제외` : '',
+    ].filter(Boolean).join(', ');
+    if (warning && !window.confirm(`${warning} 상태입니다. 유효한 ${commitRows.length.toLocaleString()}건을 장부에 반영하시겠습니까?`)) return;
+
+    setCommitting(true);
+    setCommitStatus('장부에 반영하고 있습니다...');
+    try {
+      const fingerprint = commitRows.map((row) => `${row.source_type}|${row.source_key}|${row.amount}|${row.category || ''}|${row.item || ''}`).join('\n');
+      const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(fingerprint));
+      const batchHash = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
+      const fileName = [session.bank?.fileName, session.checkCard?.fileName].filter(Boolean).join(' + ') || '원천자료 분류';
+      const result = await api.accounting.commitSession2({ batch_hash: batchHash, file_name: fileName, rows: commitRows });
+      window.clearTimeout(sessionDraftSaveTimer);
+      localStorage.removeItem(SESSION_KEY);
+      const reportMonth = commitRows
+        .map((row) => String(row.transaction_at || '').slice(0, 7))
+        .find((value) => /^\d{4}-\d{2}$/.test(value)) || 'latest';
+      const summary = `장부 반영 완료\n원장 ${result.ledger_inserted.toLocaleString()}건, 업무성과 매칭 ${result.matched_sales.toLocaleString()}건, 미매칭 입금 ${result.unmatched_income.toLocaleString()}건, 카드 중복 제외 ${result.card_duplicates.toLocaleString()}건`;
+      setCommitStatus(summary.replace(/\n/g, ' / '));
+      window.alert(summary);
+      navigate(`/accounting-session2/reports/expense?month=${encodeURIComponent(reportMonth)}`);
+    } catch (error: any) {
+      setCommitStatus(`장부 반영 실패: ${error?.message || '알 수 없는 오류'}`);
+    } finally {
+      setCommitting(false);
+    }
+  };
   return (
     <div className="page accounting-session-page">
-      <div className="page-header"><div><h2>저장 반영 검토</h2><p className="management-support-subtitle">분류엔진에서 정리한 원천자료를 장부 반영 전 최종 확인합니다.</p></div></div>
+      <div className="page-header">
+        <div><h2>저장 반영 검토</h2><p className="management-support-subtitle">분류엔진에서 정리한 원천자료를 장부 반영 전 최종 확인합니다.</p></div>
+        <button type="button" className="btn btn-primary" disabled={committing || !commitRows.length} onClick={commitToLedger}>
+          {committing ? '장부 반영 중...' : `${commitRows.length.toLocaleString()}건 장부 반영`}
+        </button>
+      </div>
       <AccountingWorkflowNav current="review" />
+      {commitStatus && <div className={`accounting-auto-status ${commitStatus.includes('실패') || commitStatus.includes('없습니다') ? 'warning' : ''}`}>{commitStatus}</div>}
       <div className="accounting-session2-kpis">
         <div className="card"><strong>{rows.length.toLocaleString()}건</strong><span>검토 대상</span></div>
         <div className="card warning"><strong>{rows.filter((row) => !row.category).length.toLocaleString()}건</strong><span>미분류</span></div>
         <div className="card"><strong>{formatMoney(rows.reduce((sum, row) => sum + Number(row.amount || 0), 0))}</strong><span>순액</span></div>
+        <div className={skippedRows ? 'card danger' : 'card'}><strong>{skippedRows.toLocaleString()}건</strong><span>반영 제외</span></div>
       </div>
       <PreviewTable rows={rows.slice(0, 50)} />
       <h3 className="section-title">출력물</h3>

@@ -2061,6 +2061,12 @@ input, textarea, select { font-family: inherit; font-size: inherit; }
   box-shadow: 0 10px 24px rgba(26, 115, 232, 0.08);
 }
 
+.accounting-engine-direct-upload {
+  min-height: 74px;
+  margin-bottom: 14px;
+  grid-template-columns: auto 1fr;
+}
+
 .accounting-upload-icon {
   display: inline-flex;
   width: 46px;

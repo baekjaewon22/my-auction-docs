@@ -567,6 +567,7 @@ accounting.get('/session2/reports', requireRole(...ACCOUNTING_ROLES), async (c) 
     SELECT DISTINCT substr(COALESCE(le.entry_date, sr.transaction_at), 1, 7) AS month
     FROM accounting_reconciliation_items ri
     JOIN accounting_source_rows sr ON sr.id = ri.source_row_id
+    JOIN accounting_import_batches ib ON ib.id = sr.batch_id AND ib.status = 'confirmed'
     LEFT JOIN accounting_ledger_entries le ON le.reconciliation_id = ri.id
     WHERE ${monthWhere.join(' AND ')}
     ORDER BY month DESC
@@ -598,9 +599,24 @@ accounting.get('/session2/reports', requireRole(...ACCOUNTING_ROLES), async (c) 
   const videoProductionMonths = ['expense', 'profit-loss', 'tax'].includes(reportType)
     ? await videoProductionReportMonths(db, branch)
     : [];
+  const cardMonthWhere = [`COALESCE(transaction_date, '') <> ''`];
+  const cardMonthBinds: any[] = [];
+  if (branch) {
+    pushReportBranchWhere(cardMonthWhere, cardMonthBinds, `COALESCE(NULLIF(branch, ''), category, '')`, branch);
+  }
+  const cardMonths = ['expense', 'profit-loss', 'tax'].includes(reportType)
+    ? await db.prepare(`
+        SELECT DISTINCT substr(REPLACE(transaction_date, '.', '-'), 1, 7) AS month
+        FROM card_transactions
+        WHERE ${cardMonthWhere.join(' AND ')}
+        ORDER BY month DESC
+        LIMIT 36
+      `).bind(...cardMonthBinds).all<{ month: string }>()
+    : { results: [] as Array<{ month: string }> };
   const availableMonths = Array.from(new Set([
     ...(months.results || []).map((row) => row.month).filter(Boolean),
     ...(bookMonths.results || []).map((row) => row.month).filter(Boolean),
+    ...(cardMonths.results || []).map((row) => row.month).filter(Boolean),
     ...videoProductionMonths,
   ])).sort().reverse();
   if (requestedMonth === 'latest' || !requestedMonth) {
@@ -623,7 +639,7 @@ accounting.get('/session2/reports', requireRole(...ACCOUNTING_ROLES), async (c) 
     FROM accounting_import_batches b
     LEFT JOIN users cu ON cu.id = b.confirmed_by
     LEFT JOIN users uu ON uu.id = b.uploaded_by
-    WHERE b.source_type = 'session2'
+    WHERE b.source_type = 'session2' AND b.status = 'confirmed'
     ORDER BY COALESCE(b.confirmed_at, b.uploaded_at) DESC, b.uploaded_at DESC
     LIMIT 1
   `).first<any>();
@@ -721,6 +737,7 @@ accounting.get('/session2/reports', requireRole(...ACCOUNTING_ROLES), async (c) 
         COALESCE(le.entry_date, sr.transaction_at) AS entry_date
       FROM accounting_reconciliation_items ri
       JOIN accounting_source_rows sr ON sr.id = ri.source_row_id
+      JOIN accounting_import_batches ib ON ib.id = sr.batch_id AND ib.status = 'confirmed'
       LEFT JOIN accounting_ledger_entries le ON le.reconciliation_id = ri.id
       ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
       ORDER BY COALESCE(le.entry_date, sr.transaction_at) DESC, ri.created_at DESC
@@ -757,6 +774,7 @@ accounting.get('/session2/reports', requireRole(...ACCOUNTING_ROLES), async (c) 
         ri.duplicate_status
       FROM accounting_ledger_entries le
       JOIN accounting_source_rows sr ON sr.id = le.source_row_id
+      JOIN accounting_import_batches ib ON ib.id = sr.batch_id AND ib.status = 'confirmed'
       JOIN accounting_reconciliation_items ri ON ri.id = le.reconciliation_id
       ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
       ORDER BY le.entry_date DESC, le.created_at DESC
@@ -790,6 +808,8 @@ accounting.get('/session2/reports', requireRole(...ACCOUNTING_ROLES), async (c) 
       NOT EXISTS (
         SELECT 1
         FROM accounting_reconciliation_items ri
+        JOIN accounting_source_rows sr_link ON sr_link.id = ri.source_row_id
+        JOIN accounting_import_batches ib_link ON ib_link.id = sr_link.batch_id AND ib_link.status = 'confirmed'
         WHERE ri.linked_sales_record_id = sr.id
           AND ri.status = 'reviewed'
       )
@@ -840,7 +860,7 @@ accounting.get('/session2/reports', requireRole(...ACCOUNTING_ROLES), async (c) 
       }
     }
 
-    if (false && ['expense', 'profit-loss', 'tax'].includes(reportType)) {
+    if (['expense', 'profit-loss', 'tax'].includes(reportType)) {
       const cardWhere: string[] = [`COALESCE(ct.transaction_date, '') <> ''`];
       const cardBinds: any[] = [];
       if (month) {
@@ -859,6 +879,16 @@ accounting.get('/session2/reports', requireRole(...ACCOUNTING_ROLES), async (c) 
           ct.merchant_name LIKE '%세무%'
         )`);
       }
+      cardWhere.push(`NOT EXISTS (
+        SELECT 1
+        FROM accounting_ledger_entries le_dup
+        JOIN accounting_source_rows sr_dup ON sr_dup.id = le_dup.source_row_id
+        JOIN accounting_import_batches ib_dup ON ib_dup.id = sr_dup.batch_id AND ib_dup.status = 'confirmed'
+        WHERE le_dup.entry_date = REPLACE(substr(ct.transaction_date, 1, 10), '.', '-')
+          AND ABS(le_dup.amount) = ABS(ct.amount)
+          AND REPLACE(REPLACE(REPLACE(LOWER(COALESCE(NULLIF(sr_dup.merchant_name, ''), sr_dup.description, '')), ' ', ''), '-', ''), '.', '')
+            = REPLACE(REPLACE(REPLACE(LOWER(COALESCE(NULLIF(ct.merchant_name, ''), ct.description, '')), ' ', ''), '-', ''), '.', '')
+      )`);
       const creditCardRowsResult = await db.prepare(`
         SELECT
           'credit-card:' || ct.id AS id,
@@ -1120,6 +1150,47 @@ accounting.delete('/session2/ledger-row/:id', requireRole(...ACCOUNTING_ROLES), 
   return c.json({ success: true });
 });
 
+// 분류엔진 작업 중 자료를 사용자별로 서버에 보관하여 PC/브라우저가 바뀌어도 이어서 작업한다.
+accounting.get('/session2/draft', requireRole(...ACCOUNTING_ROLES), async (c) => {
+  const db = c.env.DB;
+  const user = c.get('user');
+  await ensureAccountingSession2Tables(db);
+  const draft = await db.prepare(`
+    SELECT session_json, updated_at
+    FROM accounting_session_drafts
+    WHERE user_id = ?
+  `).bind(user?.sub || '').first<{ session_json: string; updated_at: string }>();
+  if (!draft) return c.json({ session: null, updated_at: '' });
+  try {
+    return c.json({ session: JSON.parse(draft.session_json), updated_at: draft.updated_at });
+  } catch {
+    return c.json({ session: null, updated_at: draft.updated_at });
+  }
+});
+
+accounting.put('/session2/draft', requireRole(...ACCOUNTING_ROLES), async (c) => {
+  const db = c.env.DB;
+  const user = c.get('user');
+  await ensureAccountingSession2Tables(db);
+  const body = await c.req.json<{ session?: unknown }>();
+  const sessionJson = JSON.stringify(body.session || { bank: null, checkCard: null });
+  if (sessionJson.length > 1_500_000) return c.json({ error: '임시저장 자료가 너무 큽니다.' }, 413);
+  await db.prepare(`
+    INSERT INTO accounting_session_drafts (user_id, session_json, updated_at)
+    VALUES (?, ?, datetime('now', '+9 hours'))
+    ON CONFLICT(user_id) DO UPDATE SET session_json = excluded.session_json, updated_at = excluded.updated_at
+  `).bind(user?.sub || '', sessionJson).run();
+  return c.json({ success: true });
+});
+
+accounting.delete('/session2/draft', requireRole(...ACCOUNTING_ROLES), async (c) => {
+  const db = c.env.DB;
+  const user = c.get('user');
+  await ensureAccountingSession2Tables(db);
+  await db.prepare('DELETE FROM accounting_session_drafts WHERE user_id = ?').bind(user?.sub || '').run();
+  return c.json({ success: true });
+});
+
 // POST /api/accounting/session2/commit - session1 분류 결과를 원천/분류/원장 테이블에 저장
 accounting.post('/session2/commit', requireRole(...ACCOUNTING_ROLES), async (c) => {
   const db = c.env.DB;
@@ -1137,20 +1208,49 @@ accounting.post('/session2/commit', requireRole(...ACCOUNTING_ROLES), async (c) 
   if (!batchHash) return c.json({ error: 'batch_hash가 필요합니다.' }, 400);
 
   const existingBatch = await db.prepare(
-    'SELECT id FROM accounting_import_batches WHERE source_type = ? AND file_hash = ?'
-  ).bind('session2', batchHash).first<{ id: string }>();
+    'SELECT id, status FROM accounting_import_batches WHERE source_type = ? AND file_hash = ?'
+  ).bind('session2', batchHash).first<{ id: string; status: string }>();
   const batchId = existingBatch?.id || crypto.randomUUID();
+  if (existingBatch?.status === 'confirmed') {
+    const existingCounts = await db.prepare(`
+      SELECT
+        COUNT(DISTINCT sr.id) AS source_count,
+        COUNT(DISTINCT ri.id) AS reconciliation_count,
+        COUNT(DISTINCT le.id) AS ledger_count,
+        SUM(CASE WHEN ri.ledger_policy = '업무성과 매칭' THEN 1 ELSE 0 END) AS matched_sales,
+        SUM(CASE WHEN ri.ledger_policy = '입금 미매칭' THEN 1 ELSE 0 END) AS unmatched_income,
+        SUM(CASE WHEN ri.ledger_policy LIKE '신용카드 중복:%' THEN 1 ELSE 0 END) AS card_duplicates
+      FROM accounting_source_rows sr
+      LEFT JOIN accounting_reconciliation_items ri ON ri.source_row_id = sr.id
+      LEFT JOIN accounting_ledger_entries le ON le.source_row_id = sr.id
+      WHERE sr.batch_id = ?
+    `).bind(batchId).first<any>();
+    await db.prepare('DELETE FROM accounting_session_drafts WHERE user_id = ?').bind(user?.sub || '').run();
+    return c.json({
+      success: true,
+      already_committed: true,
+      batch_id: batchId,
+      source_inserted: 0,
+      source_skipped: Number(existingCounts?.source_count || rows.length),
+      reconciliation_upserted: Number(existingCounts?.reconciliation_count || 0),
+      ledger_inserted: Number(existingCounts?.ledger_count || 0),
+      ledger_skipped: Math.max(0, Number(existingCounts?.source_count || 0) - Number(existingCounts?.ledger_count || 0)),
+      matched_sales: Number(existingCounts?.matched_sales || 0),
+      unmatched_income: Number(existingCounts?.unmatched_income || 0),
+      card_duplicates: Number(existingCounts?.card_duplicates || 0),
+    });
+  }
   if (!existingBatch) {
     await db.prepare(`
       INSERT INTO accounting_import_batches (id, source_type, file_name, file_hash, row_count, status, uploaded_by, confirmed_at, confirmed_by)
-      VALUES (?, 'session2', ?, ?, ?, 'confirmed', ?, datetime('now', '+9 hours'), ?)
+      VALUES (?, 'session2', ?, ?, ?, 'processing', ?, NULL, ?)
     `).bind(batchId, body.file_name || 'session2', batchHash, rows.length, user?.sub || '', user?.sub || '').run();
   } else {
     await db.prepare(`
       UPDATE accounting_import_batches
-      SET file_name = ?, row_count = ?, status = 'confirmed',
+      SET file_name = ?, row_count = ?, status = 'processing',
           uploaded_by = ?, uploaded_at = datetime('now', '+9 hours'),
-          confirmed_by = ?, confirmed_at = datetime('now', '+9 hours')
+          confirmed_by = ?, confirmed_at = NULL
       WHERE id = ?
     `).bind(body.file_name || 'session2', rows.length, user?.sub || '', user?.sub || '', batchId).run();
   }
@@ -1160,6 +1260,9 @@ accounting.post('/session2/commit', requireRole(...ACCOUNTING_ROLES), async (c) 
   let reconciliationUpserted = 0;
   let ledgerInserted = 0;
   let ledgerSkipped = 0;
+  let matchedSales = 0;
+  let unmatchedIncome = 0;
+  let cardDuplicates = 0;
 
   for (const row of rows) {
     const sourceType = row.source_type === 'checkCard' ? 'checkCard' : 'bank';
@@ -1167,6 +1270,35 @@ accounting.post('/session2/commit', requireRole(...ACCOUNTING_ROLES), async (c) 
     if (!sourceKey) continue;
     const amount = Math.round(Number(row.amount || 0));
     const direction = normalizeAccountingDirection(amount, sourceType);
+    const salesMatch = sourceType === 'bank' && amount > 0
+      ? await matchSession2IncomeToSales(db, row, amount)
+      : null;
+    const cardDuplicateId = sourceType === 'bank' && amount < 0
+      ? await findSession2CardDuplicate(db, row, amount)
+      : '';
+    const isUnmatchedIncome = sourceType === 'bank' && amount > 0 && !salesMatch;
+    if (salesMatch) matchedSales += 1;
+    if (isUnmatchedIncome) unmatchedIncome += 1;
+    if (cardDuplicateId) cardDuplicates += 1;
+    const linkedSalesRecordId = salesMatch?.id || String(row.linked_sales_record_id || '');
+    const effectiveBranch = salesMatch?.branch || String(row.branch || '');
+    const effectiveOwner = salesMatch?.owner_name || String(row.owner_name || '');
+    const effectiveCategory = salesMatch ? '매출' : String(row.category || '');
+    const effectiveItem = salesMatch ? (String(row.item || '') || '업무성과 입금') : String(row.item || '');
+    const duplicateStatus = cardDuplicateId
+      ? 'card_duplicate'
+      : isUnmatchedIncome
+        ? 'unmatched_income'
+        : row.duplicate ? 'duplicate' : row.duplicate_status || 'unique';
+    const reconciliationStatus = row.duplicate || isUnmatchedIncome ? 'draft' : 'reviewed';
+    const ledgerPolicy = cardDuplicateId
+      ? `신용카드 중복:${cardDuplicateId}`
+      : isUnmatchedIncome
+        ? '입금 미매칭'
+        : salesMatch
+          ? '업무성과 매칭'
+          : String(row.ledger_policy || 'pending');
+    const forceEvidence = !!cardDuplicateId || isUnmatchedIncome;
     const sourceId = crypto.randomUUID();
     const existingSource = await db.prepare(
       'SELECT id FROM accounting_source_rows WHERE source_type = ? AND source_key = ?'
@@ -1197,10 +1329,6 @@ accounting.post('/session2/commit', requireRole(...ACCOUNTING_ROLES), async (c) 
       sourceInserted += 1;
     }
 
-    const duplicateStatus = row.duplicate ? 'duplicate' : row.duplicate_status || 'unique';
-    const complete = !row.duplicate;
-    const reconciliationStatus = complete ? 'reviewed' : 'draft';
-    const ledgerPolicy = String(row.ledger_policy || 'pending');
     const reconciliationId = crypto.randomUUID();
     const existingRecon = await db.prepare(
       'SELECT id FROM accounting_reconciliation_items WHERE source_row_id = ?'
@@ -1214,11 +1342,11 @@ accounting.post('/session2/commit', requireRole(...ACCOUNTING_ROLES), async (c) 
             reviewed_by = ?, reviewed_at = datetime('now', '+9 hours'), updated_at = datetime('now', '+9 hours')
         WHERE id = ?
       `).bind(
-        row.linked_sales_record_id || '',
-        row.branch || '',
-        row.owner_name || '',
-        row.category || '',
-        row.item || '',
+        linkedSalesRecordId,
+        effectiveBranch,
+        effectiveOwner,
+        effectiveCategory,
+        effectiveItem,
         row.memo || '',
         sourceKey,
         duplicateStatus,
@@ -1236,11 +1364,11 @@ accounting.post('/session2/commit', requireRole(...ACCOUNTING_ROLES), async (c) 
       `).bind(
         finalReconId,
         finalSourceId,
-        row.linked_sales_record_id || '',
-        row.branch || '',
-        row.owner_name || '',
-        row.category || '',
-        row.item || '',
+        linkedSalesRecordId,
+        effectiveBranch,
+        effectiveOwner,
+        effectiveCategory,
+        effectiveItem,
         row.memo || '',
         sourceKey,
         duplicateStatus,
@@ -1251,7 +1379,7 @@ accounting.post('/session2/commit', requireRole(...ACCOUNTING_ROLES), async (c) 
     }
     reconciliationUpserted += 1;
 
-    const ledgerType = normalizeLedgerType(ledgerPolicy, row.category || '', direction);
+    const ledgerType = forceEvidence ? 'evidence' : normalizeLedgerType(ledgerPolicy, effectiveCategory, direction);
     if (ledgerType === 'evidence') {
       await db.prepare('DELETE FROM accounting_ledger_entries WHERE source_row_id = ?').bind(finalSourceId).run();
       ledgerSkipped += 1;
@@ -1273,10 +1401,10 @@ accounting.post('/session2/commit', requireRole(...ACCOUNTING_ROLES), async (c) 
       `).bind(
         finalReconId,
         String(row.transaction_at || '').slice(0, 10),
-        row.branch || '',
-        row.owner_name || '',
-        row.category || '',
-        row.item || '',
+        effectiveBranch,
+        effectiveOwner,
+        effectiveCategory,
+        effectiveItem,
         Math.abs(amount),
         direction,
         row.memo || '',
@@ -1296,10 +1424,10 @@ accounting.post('/session2/commit', requireRole(...ACCOUNTING_ROLES), async (c) 
       finalSourceId,
       ledgerType,
       String(row.transaction_at || '').slice(0, 10),
-      row.branch || '',
-      row.owner_name || '',
-      row.category || '',
-      row.item || '',
+      effectiveBranch,
+      effectiveOwner,
+      effectiveCategory,
+      effectiveItem,
       Math.abs(amount),
       direction,
       row.memo || '',
@@ -1307,6 +1435,13 @@ accounting.post('/session2/commit', requireRole(...ACCOUNTING_ROLES), async (c) 
     ).run();
     ledgerInserted += 1;
   }
+
+  await db.prepare(`
+    UPDATE accounting_import_batches
+    SET status = 'confirmed', confirmed_at = datetime('now', '+9 hours'), confirmed_by = ?
+    WHERE id = ?
+  `).bind(user?.sub || '', batchId).run();
+  await db.prepare('DELETE FROM accounting_session_drafts WHERE user_id = ?').bind(user?.sub || '').run();
 
   return c.json({
     success: true,
@@ -1316,10 +1451,20 @@ accounting.post('/session2/commit', requireRole(...ACCOUNTING_ROLES), async (c) 
     reconciliation_upserted: reconciliationUpserted,
     ledger_inserted: ledgerInserted,
     ledger_skipped: ledgerSkipped,
+    matched_sales: matchedSales,
+    unmatched_income: unmatchedIncome,
+    card_duplicates: cardDuplicates,
   });
 });
 
 async function ensureAccountingSession2Tables(db: D1Database): Promise<void> {
+  await db.prepare(`
+    CREATE TABLE IF NOT EXISTS accounting_session_drafts (
+      user_id TEXT PRIMARY KEY,
+      session_json TEXT NOT NULL DEFAULT '{}',
+      updated_at TEXT NOT NULL DEFAULT (datetime('now', '+9 hours'))
+    )
+  `).run();
   await db.prepare(`
     CREATE TABLE IF NOT EXISTS accounting_import_batches (
       id TEXT PRIMARY KEY,
@@ -1516,6 +1661,61 @@ type Session2RowInput = {
   complete?: boolean;
   duplicate?: boolean;
 };
+
+type Session2SalesMatch = {
+  id: string;
+  branch: string;
+  owner_name: string;
+  client_name: string;
+  depositor_name: string;
+};
+
+function compactAccountingMatchText(value: unknown): string {
+  return String(value || '').toLowerCase().replace(/[^0-9a-z가-힣]/g, '');
+}
+
+async function matchSession2IncomeToSales(db: D1Database, row: Session2RowInput, amount: number): Promise<Session2SalesMatch | null> {
+  const transactionDate = String(row.transaction_at || '').slice(0, 10);
+  if (!transactionDate || amount <= 0) return null;
+  const candidates = await db.prepare(`
+    SELECT sr.id, sr.branch, COALESCE(u.name, '') AS owner_name, sr.client_name, sr.depositor_name
+    FROM sales_records sr
+    LEFT JOIN users u ON u.id = sr.user_id
+    WHERE ${confirmedSalesSql('sr')}
+      AND COALESCE(sr.direction, 'income') != 'expense'
+      AND ${recognizedSalesDateSql('sr')} = ?
+      AND ABS(sr.amount) = ?
+    ORDER BY sr.created_at DESC
+    LIMIT 20
+  `).bind(transactionDate, Math.abs(amount)).all<Session2SalesMatch>();
+  const rows = candidates.results || [];
+  if (rows.length === 1) return rows[0];
+  const merchant = compactAccountingMatchText(row.merchant_name || row.description);
+  if (!merchant) return null;
+  const textMatches = rows.filter((candidate) => {
+    const candidateText = compactAccountingMatchText(`${candidate.depositor_name} ${candidate.client_name}`);
+    return candidateText && (merchant.includes(candidateText) || candidateText.includes(merchant));
+  });
+  return textMatches.length === 1 ? textMatches[0] : null;
+}
+
+async function findSession2CardDuplicate(db: D1Database, row: Session2RowInput, amount: number): Promise<string> {
+  const transactionDate = String(row.transaction_at || '').slice(0, 10);
+  const merchant = compactAccountingMatchText(row.merchant_name || row.description);
+  if (!transactionDate || amount >= 0 || !merchant) return '';
+  const candidates = await db.prepare(`
+    SELECT id, merchant_name, description
+    FROM card_transactions
+    WHERE REPLACE(substr(transaction_date, 1, 10), '.', '-') = ?
+      AND ABS(amount) = ?
+    LIMIT 20
+  `).bind(transactionDate, Math.abs(amount)).all<{ id: string; merchant_name: string; description: string }>();
+  const match = (candidates.results || []).find((candidate) => {
+    const candidateText = compactAccountingMatchText(`${candidate.merchant_name} ${candidate.description}`);
+    return candidateText && (merchant.includes(candidateText) || candidateText.includes(merchant));
+  });
+  return match?.id || '';
+}
 
 type Session2LedgerPayload = {
   entry_date?: string;
