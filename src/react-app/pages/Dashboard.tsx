@@ -220,6 +220,7 @@ function FreelancerDashboard() {
   const [legalFacts, setLegalFacts] = useState<any[]>([]);
   const [accountantLeaves, setAccountantLeaves] = useState<AccountantLeave[]>([]);
   const [bidResultRequirements, setBidResultRequirements] = useState<AuctionBidResultEntry[]>([]);
+  const [inspectionBidRequirements, setInspectionBidRequirements] = useState<AuctionBidResultEntry[]>([]);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -231,7 +232,10 @@ function FreelancerDashboard() {
       api.adminNotes.list({ category: 'notice' }).catch(() => null),
       api.leave.accountantLeaves().catch(() => null),
     ]).then(([bidResultRes, salesRes, newsRes, legalFactsRes, noticeRes, accountantLeavesRes]) => {
-      if (bidResultRes) setBidResultRequirements(bidResultRes.entries || []);
+      if (bidResultRes) {
+        setBidResultRequirements(bidResultRes.entries || []);
+        setInspectionBidRequirements(bidResultRes.inspection_entries || []);
+      }
       if (noticeRes) setNotices(noticeRes.notes || []);
       if (accountantLeavesRes) setAccountantLeaves(accountantLeavesRes.leaves || []);
       if (salesRes) {
@@ -288,6 +292,21 @@ function FreelancerDashboard() {
         <div className="stat-card stat-approved"><FileCheck size={28} className="stat-icon" /><div className="stat-number">{confirmedCount}</div><div className="stat-label">확정</div></div>
         <div className="stat-card" style={{ borderTop: '3px solid #7b1fa2' }}><TrendingDown size={28} className="stat-icon" style={{ color: '#7b1fa2' }} /><div className="stat-number" style={{ color: '#7b1fa2' }}>{totalAmount.toLocaleString()}</div><div className="stat-label">확정 매출액</div></div>
       </div>
+
+      {inspectionBidRequirements.length > 0 && (
+        <section className="section auction-bid-result-dashboard-alert">
+          <h3 className="section-title"><AlertTriangle size={18} /> 임장 연동 입찰 결과 미입력 <span className="missing-alert-count">{inspectionBidRequirements.length}건</span></h3>
+          <p>임장에 등록한 입찰기일이 지났습니다. 경매 스케줄에서 결과를 입력하거나 취소·취하/변경 처리해 주세요.</p>
+          {inspectionBidRequirements.map((entry) => (
+            <Link key={entry.id} to={`/auction-schedule?date=${entry.target_date}&schedule=${encodeURIComponent(entry.id)}`} className="missing-alert-item">
+              <div>
+                <strong>{entry.target_date} · {entry.activity_subtype || '입찰 일정'}</strong>
+                <div className="missing-alert-detail">미입력: {(entry.missing_fields || []).join(', ')}</div>
+              </div>
+            </Link>
+          ))}
+        </section>
+      )}
 
       {bidResultRequirements.length > 0 && (
         <section className="section auction-bid-result-dashboard-alert">

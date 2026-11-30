@@ -3,6 +3,9 @@ import {
   isAuctionScheduleBidResultDue,
 } from '../../shared/auction-schedule.ts';
 import { sendWebPushToUser } from './web-push-delivery.ts';
+import { inspectionProjectionId } from '../../shared/auction-schedule-projection.ts';
+import { selectInspectionBidProjections } from './auction-schedule-inspection-projections.ts';
+import type { CalendarAuctionScheduleRow } from './personal-calendar-auction-events.ts';
 import { ensureAuctionScheduleTable } from './auction-schedule-schema.ts';
 import {
   acquireAuctionScheduleMutationClaim,
@@ -10,7 +13,7 @@ import {
   type AuctionScheduleMutationSnapshot,
 } from './auction-schedule-mutation-claim.ts';
 
-type DueSchedule = AuctionScheduleMutationSnapshot;
+type DueSchedule = AuctionScheduleMutationSnapshot & CalendarAuctionScheduleRow;
 
 function parseData(value: string): Record<string, unknown> {
   try {
@@ -55,22 +58,36 @@ export async function runAuctionBidResultReminders(
   ]);
   const result = await db.prepare(`
     SELECT s.id, s.user_id, s.target_date, s.activity_type, s.activity_subtype,
-      s.data, s.branch, s.department, s.created_at, s.updated_at
+      s.data, s.branch, s.department, s.created_at, s.updated_at,
+      u.name AS user_name, u.position_title,
+      CASE WHEN s.activity_type = '입찰' THEN 'bid' ELSE 'inspection' END AS source_kind,
+      ? AS event_date
     FROM freelancer_auction_schedules s
     JOIN users u ON u.id = s.user_id
-    WHERE s.activity_type = '입찰'
-      AND s.target_date = ?
+    WHERE (
+        (s.activity_type = '입찰' AND s.target_date = ?)
+        OR (
+          s.activity_type = '임장'
+          AND COALESCE(json_extract(s.data, '$.companion'), 0) != 1
+          AND json_extract(s.data, '$.bidDate') = ?
+        )
+      )
       AND u.approved = 1
       AND u.role != 'resigned'
       AND COALESCE(u.login_type, 'employee') = 'freelancer'
-  `).bind(today).all<DueSchedule>();
-  const schedules = result.results || [];
+  `).bind(today, today, today).all<DueSchedule>();
+  // 이미 저장된 입찰과 겹치는 임장은 빼고, 입찰이 아직 없는 임장 파생 입찰만 함께 알린다.
+  const projectedInspectionIds = new Set(
+    selectInspectionBidProjections(result.results || []).map(entry => entry.source_id),
+  );
+  const schedules = (result.results || [])
+    .filter(row => row.source_kind === 'bid' || projectedInspectionIds.has(row.id));
   let reminders = 0;
   let sent = 0;
   let failed = 0;
 
   for (const schedule of schedules) {
-    if (!isAuctionScheduleBidResultDue(schedule.target_date, scheduledAt)) continue;
+    if (!isAuctionScheduleBidResultDue(schedule.event_date, scheduledAt)) continue;
     const missing = auctionScheduleBidResultMissingFields(parseData(schedule.data));
     if (!missing.length) continue;
     const scheduleClaim = await acquireAuctionScheduleMutationClaim(
@@ -90,7 +107,7 @@ export async function runAuctionBidResultReminders(
         SELECT 1 FROM auction_schedule_mutation_claims WHERE schedule_id = ? AND claim_token = ?
       )
     `).bind(
-      runId, schedule.id, schedule.user_id, schedule.target_date, JSON.stringify(missing),
+      runId, schedule.id, schedule.user_id, schedule.event_date, JSON.stringify(missing),
       schedule.id, scheduleClaim,
     ).run();
     if (Number(claim.meta?.changes || 0) === 0) continue;
@@ -101,7 +118,9 @@ export async function runAuctionBidResultReminders(
       eventType: 'auction_bid_result_missing',
       title: '입찰 결과를 입력해 주세요',
       body: `${schedule.activity_subtype || '오늘 입찰'} · ${missing.join(', ')} 입력이 필요합니다.`,
-      url: '/auction-schedule?requiredBidResult=1',
+      url: schedule.source_kind === 'inspection'
+        ? `/auction-schedule?date=${schedule.event_date}&schedule=${encodeURIComponent(inspectionProjectionId(schedule.id))}`
+        : '/auction-schedule?requiredBidResult=1',
       tag: `auction-bid-result-${schedule.id}`,
     });
     sent += delivery.sent;

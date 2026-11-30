@@ -364,7 +364,7 @@ function compatibleKey(row: CalendarAuctionScheduleRow, data: Record<string, unk
   return [row.user_id, row.event_date, court, caseNo].join('|');
 }
 
-const INSPECTION_BID_RESULT_BLOCK_REASON = '경매 스케줄에서 고객명 등 입찰 필수정보를 먼저 보완해 주세요.';
+export const INSPECTION_BID_RESULT_BLOCK_REASON = '경매 스케줄에서 고객명 등 입찰 필수정보를 먼저 보완해 주세요.';
 
 function isValidDateKey(value: string): boolean {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
