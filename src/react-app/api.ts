@@ -1899,7 +1899,7 @@ export const api = {
       activity_subtype: string;
       data: string;
       missing_fields: string[];
-    }> }>('/auction-schedule/my-bid-result-requirements'),
+    }>; inspection_entries?: AuctionBidResultEntry[] }>('/auction-schedule/my-bid-result-requirements'),
     bidResultEntry: (id: string) => request<{ entry: AuctionBidResultEntry }>(
       '/auction-schedule/' + encodeURIComponent(id) + '/bid-result-entry',
     ),
@@ -1909,7 +1909,7 @@ export const api = {
         id: string;
         user_id: string;
         user_name: string;
-        user_role: string;
+        user_role?: string;
         position_title?: string;
         target_date: string;
         activity_type: '입찰' | '임장' | '미팅';
@@ -1919,7 +1919,8 @@ export const api = {
         department: string;
         created_at: string;
         updated_at: string;
-        source_type?: 'auction_schedule' | 'employee_journal';
+        source_type?: 'auction_schedule' | 'employee_journal' | 'inspection_projection';
+        bid_result_block_reason?: string;
         read_only?: number;
       }>; holidays: string[] }>('/auction-schedule?' + q.toString());
     },

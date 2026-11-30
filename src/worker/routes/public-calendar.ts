@@ -128,6 +128,7 @@ publicCalendar.get('/', async (c) => {
       date: event.event_date,                          // 입찰기일
       assignee: event.assignee_name || '',             // 담당자
       activity_type: event.activity_type,              // 입찰
+      source: event.source_kind,                       // bid=저장된 입찰, inspection=임장 입찰기일 파생
       result: event.bid_result,                        // 입찰결과 (pending/won/failed/cancelled/withdrawn)
       caseNo: event.case_no,                           // 사건번호
       court: event.court,                              // 법원

@@ -25,7 +25,7 @@ type UnifiedBidRow = {
   sales_record_id?: string;
   sales_status?: string;
   sales_amount?: number;
-  source_type?: 'legacy' | 'auction_schedule';
+  source_type?: 'legacy' | 'auction_schedule' | 'inspection_projection';
   schedule_id?: string;
 };
 
@@ -172,9 +172,9 @@ export default function UnifiedBidHistory() {
                     ) : null}
                   </td>
                   <td>
-                    {row.source_type === 'auction_schedule' && row.schedule_id ? (
-                      <Link className="btn btn-sm" to={`/auction-schedule?date=${row.bid_date}&schedule=${row.schedule_id}`}>
-                        <ExternalLink size={13} /> 스케줄
+                    {row.source_type !== 'legacy' && row.schedule_id ? (
+                      <Link className="btn btn-sm" to={`/auction-schedule?date=${row.bid_date}&schedule=${encodeURIComponent(row.schedule_id)}`}>
+                        <ExternalLink size={13} /> {row.source_type === 'inspection_projection' ? '임장 연동' : '스케줄'}
                       </Link>
                     ) : <span className="subtle-text">기존 기록</span>}
                   </td>

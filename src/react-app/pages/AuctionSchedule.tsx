@@ -12,6 +12,7 @@ import { auctionScheduleBidResult, getKoreanWeekLabel, isPublicAuctionPriceEditO
 import AuctionBidResultEditor from '../components/AuctionBidResultEditor';
 import { useSearchParams } from 'react-router-dom';
 import { AUCTION_SCHEDULE_BRANCH_OPTIONS, canSelectAuctionScheduleBranch, defaultAuctionScheduleBranch } from '../../shared/auction-schedule-branch';
+import { auctionScheduleSourceId, isInspectionProjectionId } from '../../shared/auction-schedule-projection';
 import { canManageAuctionBidResult } from '../../shared/auction-bid-result-access';
 import { buildAuctionDetailCopy, formatAuctionDetailValue } from '../lib/auctionScheduleDetailCopy';
 import { auctionScheduleKstDateKey, canCreateAuctionSchedule, canEditAuctionScheduleEntry, canEditResolvedAuctionBid, canManageAuctionSchedule } from '../../shared/auction-schedule-write-access';
@@ -22,7 +23,7 @@ interface ScheduleEntry {
   id: string;
   user_id: string;
   user_name: string;
-  user_role: string;
+  user_role?: string;
   position_title?: string;
   target_date: string;
   activity_type: AuctionScheduleActivityType;
@@ -30,7 +31,8 @@ interface ScheduleEntry {
   data: string;
   branch: string;
   department: string;
-  source_type?: 'auction_schedule' | 'employee_journal';
+  source_type?: 'auction_schedule' | 'employee_journal' | 'inspection_projection';
+  bid_result_block_reason?: string;
   read_only?: number;
 }
 
@@ -208,7 +210,7 @@ export default function AuctionSchedule() {
     if (!confirm(`${entry.user_name}님의 입찰을 ${label} 처리할까요?`)) return;
     setProcessingResult(true);
     try {
-      await api.auctionSchedule.setBidResult(entry.id, { result });
+      await api.auctionSchedule.setBidResult(auctionScheduleSourceId(entry.id), { result });
       setSelected(null);
       await load();
     } catch (error: any) {
@@ -232,7 +234,7 @@ export default function AuctionSchedule() {
     if (!confirm(`${entry.user_name}님의 입찰을 ${label} 처리할까요?`)) return;
     setProcessingResult(true);
     try {
-      const saved = await api.auctionSchedule.setBidResult(entry.id, {
+      const saved = await api.auctionSchedule.setBidResult(auctionScheduleSourceId(entry.id), {
         result,
         suggested_price: suggestedPrice,
         actual_bid_price: actualBidPrice,
@@ -260,13 +262,15 @@ export default function AuctionSchedule() {
     && selected.activity_type === '입찰'
     && isPublicAuctionPriceEditOpen(selectedData, selected.target_date),
   );
-  const canWriteSelected = Boolean(selected && !selected.read_only && canManageAuctionBidResult(
+  // 임장 연동 입찰의 일반정보는 원본 임장에서 관리하므로 결과 입력만 허용한다.
+  const isProjectionSelected = isInspectionProjectionId(selected?.id);
+  const canWriteSelected = Boolean(selected && !selected.read_only && !selected.bid_result_block_reason && canManageAuctionBidResult(
     { id: user?.id, role: user?.role },
     selected.user_id,
   ));
   // 관리자급(마스터·총무·총무보조·대표): 과거 포함 언제든 수정·삭제
   const canManageSelected = Boolean(
-    selected && !selected.read_only && canManageAuctionSchedule({ role: user?.role }),
+    selected && !selected.read_only && !isProjectionSelected && canManageAuctionSchedule({ role: user?.role }),
   );
   // 일반 일정 수정은 관리자급만 가능하며, 입찰 결과 전용 권한과는 분리한다.
   const canEditBase = Boolean(
@@ -419,6 +423,7 @@ export default function AuctionSchedule() {
                                 <span>{entry.user_name}{position ? ` · ${position}` : ''} · {entry.activity_type}{location ? ` (${location})` : ''}</span>
                                 <span className="auction-schedule-item-badges">
                                   {entry.read_only ? <em>이전 일지</em> : null}
+                                  {isInspectionProjectionId(entry.id) ? <em>임장 연동</em> : null}
                                   {bidResult === 'won' ? <em className="won">낙찰</em> : null}
                                   {bidResult === 'failed' ? <em className="cancelled">실패</em> : null}
                                   {bidResult === 'cancelled' ? <em className="cancelled">취소</em> : null}
@@ -465,6 +470,7 @@ export default function AuctionSchedule() {
             </div>
             <div className="auction-schedule-detail-grid" onCopy={handleDetailCopy}>
               {selected.read_only ? <div className="auction-schedule-detail-row"><span>기록 출처</span><strong>정규직 시절 컨설턴트 일지</strong></div> : null}
+              {isProjectionSelected ? <div className="auction-schedule-detail-row"><span>기록 출처</span><strong>임장 입찰기일 연동 (결과 저장 시 입찰 등록)</strong></div> : null}
               {selected.activity_type === '입찰' && selectedBidResult === 'won' ? <div className="auction-schedule-detail-row"><span>입찰 결과</span><strong style={{ color: '#188038' }}>낙찰</strong></div> : null}
               {selected.activity_type === '입찰' && selectedBidResult === 'failed' ? <div className="auction-schedule-detail-row"><span>입찰 결과</span><strong style={{ color: '#d93025' }}>실패</strong></div> : null}
               {selected.activity_type === '입찰' && selectedBidResult === 'cancelled' ? <div className="auction-schedule-detail-row"><span>입찰 결과</span><strong style={{ color: '#b3261e' }}>취소{selectedData.bidResultCancelledAutomatically ? ' (5일 경과 자동 처리)' : ''}</strong></div> : null}
@@ -477,6 +483,9 @@ export default function AuctionSchedule() {
                 return <div className="auction-schedule-detail-row" key={key}><span>{resolvedLabel}</span><strong>{formatAuctionDetailValue(key, value)}</strong></div>;
               })}
             </div>
+            {selected.bid_result_block_reason && (
+              <p className="auction-schedule-past-lock" role="note">{selected.bid_result_block_reason}</p>
+            )}
             {canEditBase && editLockedByBidResult && (
               <p className="auction-schedule-past-lock" role="note">
                 결과가 입력된 입찰 일정은 기본정보를 수정할 수 없습니다. 결과 전용 버튼으로 결과를 해제한 뒤 수정해 주세요.
@@ -574,11 +583,12 @@ export default function AuctionSchedule() {
         <div className="modal-overlay">
           <div className="auction-schedule-result-modal" onClick={event => event.stopPropagation()}>
             <AuctionBidResultEditor
-              entry={priceEditorEntry}
+              entry={{ ...priceEditorEntry, id: auctionScheduleSourceId(priceEditorEntry.id) }}
               priceOnly
               onClose={() => setPriceEditorEntry(null)}
-              onSaved={async () => {
-                const editingId = priceEditorEntry.id;
+              onSaved={async (saved) => {
+                // 임장 연동 입찰은 저장하면서 실제 입찰 일정이 만들어지므로 그 id로 다시 찾는다.
+                const editingId = saved?.schedule_id || priceEditorEntry.id;
                 setPriceEditorEntry(null);
                 const refreshed = await load();
                 setSelected(refreshed?.find((entry) => entry.id === editingId) || null);

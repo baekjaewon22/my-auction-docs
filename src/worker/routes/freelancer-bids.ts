@@ -1,8 +1,9 @@
 import { Hono } from 'hono';
 import type { AuthEnv } from '../types';
-import { authMiddleware } from '../middleware/auth';
-import { normalizeBranchName } from '../lib/branchAliases';
-import { ensureAuctionScheduleTable } from '../lib/auction-schedule-schema';
+import { authMiddleware } from '../middleware/auth.ts';
+import { normalizeBranchName } from '../lib/branchAliases.ts';
+import { loadInspectionBidProjections } from '../lib/auction-schedule-inspection-projections.ts';
+import { ensureAuctionScheduleTable } from '../lib/auction-schedule-schema.ts';
 
 const freelancerBids = new Hono<AuthEnv>();
 freelancerBids.use('*', authMiddleware);
@@ -34,7 +35,7 @@ type FreelancerBidRow = {
   sales_record_id?: string;
   sales_status?: string;
   sales_amount?: number;
-  source_type?: 'legacy' | 'auction_schedule';
+  source_type?: 'legacy' | 'auction_schedule' | 'inspection_projection';
   source_id?: string;
   schedule_id?: string;
 };
@@ -187,6 +188,19 @@ freelancerBids.get('/', async (c) => {
     if (key && row.sales_record_id && !legacySaleByKey.has(key)) legacySaleByKey.set(key, row);
   });
 
+  // 입찰 행이 아직 없는 임장 파생 입찰도 '대기'로 보여준다. 기존 입찰 기록이 있으면 그 기록을 우선한다.
+  const legacyKeys = new Set(rawLegacyRows
+    .map((row) => bidIdentityKey(row.user_id, row.bid_date, row.case_number))
+    .filter(Boolean));
+  const projections = (await loadInspectionBidProjections(db, '0000-01-01', '9999-12-31', assignee || undefined))
+    .filter((entry) => !branch || entry.owner_branch === branch)
+    .filter((entry) => {
+      const key = bidIdentityKey(
+        entry.user_id, entry.target_date, parseScheduleData(entry.data).caseNo || entry.activity_subtype,
+      );
+      return !key || !legacyKeys.has(key);
+    });
+
   const rows: FreelancerBidRow[] = [
     ...rawLegacyRows.filter((row) => {
       const key = bidIdentityKey(row.user_id, row.bid_date, row.case_number);
@@ -234,6 +248,36 @@ freelancerBids.get('/', async (c) => {
         schedule_id: row.id,
       };
     }),
+    ...projections.map((entry) => {
+      const data = parseScheduleData(entry.data);
+      return {
+        id: entry.id,
+        user_id: entry.user_id,
+        owner_name: entry.user_name,
+        owner_branch: entry.owner_branch,
+        owner_department: entry.department,
+        owner_position_title: entry.position_title,
+        can_edit: 0,
+        can_delete: 0,
+        bid_date: entry.target_date,
+        court: String(data.court || ''),
+        case_number: String(data.caseNo || entry.activity_subtype || ''),
+        item_no: String(data.itemNo || ''),
+        client_name: String(data.client || data.bidder || ''),
+        bidder_name: String(data.bidder || data.client || ''),
+        property_type: String(data.propertyType || ''),
+        suggested_price: scheduleAmount(data.suggestedPrice),
+        actual_bid_price: scheduleAmount(data.bidPrice),
+        winning_price: null,
+        bid_result: '대기',
+        deviation_reason: '',
+        created_at: entry.created_at,
+        updated_at: entry.updated_at,
+        source_type: 'inspection_projection' as const,
+        source_id: entry.source_id,
+        schedule_id: entry.id,
+      };
+    }),
   ].sort((left, right) =>
     String(right.bid_date).localeCompare(String(left.bid_date))
       || String(right.updated_at || '').localeCompare(String(left.updated_at || ''))
@@ -247,6 +291,7 @@ freelancerBids.get('/', async (c) => {
           SELECT COALESCE(u.branch, '') AS branch
           FROM freelancer_auction_schedules s LEFT JOIN users u ON u.id = s.user_id
           WHERE s.activity_type = '입찰'
+            OR (s.activity_type = '임장' AND json_extract(s.data, '$.bidDate') GLOB '????-??-??')
         ) WHERE branch <> ''
         ORDER BY branch
       `).all<{ branch: string }>()).results || [];
@@ -260,6 +305,7 @@ freelancerBids.get('/', async (c) => {
             COALESCE(u.branch, '') AS branch, COALESCE(u.department, '') AS department
           FROM freelancer_auction_schedules s LEFT JOIN users u ON u.id = s.user_id
           WHERE s.activity_type = '입찰'
+            OR (s.activity_type = '임장' AND json_extract(s.data, '$.bidDate') GLOB '????-??-??')
         )
         ORDER BY name
       `).all<{ id: string; name: string; branch: string }>()).results || [];

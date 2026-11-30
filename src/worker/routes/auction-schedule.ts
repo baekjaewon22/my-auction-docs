@@ -35,6 +35,7 @@ import {
 } from '../lib/lawitgo-winning-delivery.ts';
 import { DEFAULT_COMPANY_HOLIDAYS } from '../../shared/work-calendar.ts';
 import { loadSystemHolidayDates } from '../lib/system-holidays.ts';
+import { dueInspectionBidProjections, loadInspectionBidProjections } from '../lib/auction-schedule-inspection-projections.ts';
 import { findAuctionInspectionSuggestions } from '../lib/auction-schedule-inspection-suggestions.ts';
 import {
   AmbiguousLegacyAuctionLinkError,
@@ -55,6 +56,7 @@ import {
   normalizeAuctionBidIdentity,
 } from '../../shared/auction-bid-result-access.ts';
 import {
+  auctionScheduleKstDateKey,
   canCreateAuctionSchedule,
   canEditResolvedAuctionBid,
   canManageAuctionSchedule,
@@ -601,7 +603,20 @@ auctionSchedule.get('/', async (c) => {
     source_type: 'auction_schedule',
     read_only: 0,
   }));
-  const entries = [...scheduleEntries, ...historyEntries].sort((a, b) =>
+  // 임장에 입찰기일만 등록된 건도 캘린더·제공 API와 같은 기준으로 입찰일에 보여준다.
+  const projectionEntries = (await loadInspectionBidProjections(db, start, end))
+    .filter(entry => branchFilter === 'all' || entry.branch === branchFilter)
+    .map(({ owner_branch: _ownerBranch, ...entry }) => ({
+      ...entry,
+      data: JSON.stringify(redactSuggestedBidPrice(
+        entry.activity_type,
+        parseJsonObject(entry.data),
+        canViewSuggestedBidPrice(user.role) || entry.user_id === user.sub,
+      )),
+      source_type: 'inspection_projection',
+      read_only: 0,
+    }));
+  const entries = [...scheduleEntries, ...projectionEntries, ...historyEntries].sort((a, b) =>
     String(a.target_date).localeCompare(String(b.target_date))
       || String(a.user_name).localeCompare(String(b.user_name), 'ko')
       || String(a.created_at).localeCompare(String(b.created_at))
@@ -655,7 +670,7 @@ auctionSchedule.get('/check-case-no', async (c) => {
 
 auctionSchedule.get('/my-bid-result-requirements', async (c) => {
   const user = c.get('user');
-  if (user.login_type !== 'freelancer') return c.json({ entries: [] });
+  if (user.login_type !== 'freelancer') return c.json({ entries: [], inspection_entries: [] });
   const db = c.env.DB;
   await ensureAuctionScheduleTable(db);
   const rows = await db.prepare(`
@@ -673,7 +688,17 @@ auctionSchedule.get('/my-bid-result-requirements', async (c) => {
     ...entry,
     missing_fields: auctionScheduleBidResultMissingFields(parseJsonObject(entry.data)),
   }));
-  return c.json({ entries });
+  // entries는 화면을 막는 필수 입력에 쓰이므로, 임장 파생 입찰은 안내용으로 분리한다.
+  const inspectionEntries = dueInspectionBidProjections(
+    await loadInspectionBidProjections(
+      db,
+      auctionScheduleKstDateKey(new Date(now.getTime() - 7 * 86_400_000)),
+      auctionScheduleKstDateKey(now),
+      user.sub,
+    ),
+    now,
+  );
+  return c.json({ entries, inspection_entries: inspectionEntries });
 });
 
 auctionSchedule.get('/create-options', async (c) => {
