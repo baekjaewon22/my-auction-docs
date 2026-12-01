@@ -11,6 +11,7 @@ import { normalizeBranchName, sameBranchName } from '../lib/branchAliases';
 
 import { useDepartments } from '../hooks/useDepartments';
 import { MIN_PASSWORD_LENGTH } from '../../shared/password-security';
+import { canAccountantOffboardRole } from '../../shared/user-offboarding-access';
 import {
   canConvertEmployeeRoleToFreelancer,
   freelancerConversionBlockers,
@@ -504,6 +505,7 @@ export default function UserManagement() {
   };
 
   const isAdminPlus = !!currentUser && ['master', 'ceo', 'cc_ref', 'admin'].includes(currentUser.role);
+  const canArchiveUsers = isAdminPlus || currentUser?.role === 'accountant';
   const canEditPositionTitle = isAdminPlus || currentUser?.role === 'accountant';
   const canEditResignedDate = isAdminPlus || currentUser?.role === 'accountant';
 
@@ -1100,7 +1102,8 @@ export default function UserManagement() {
                 const targetLevel = hierarchy[u.role] || 99;
                 const isHigher = targetLevel < myLevel || (targetLevel === myLevel && u.role !== 'cc_ref');
                 const isAccountantRestrictedTarget = currentUser?.role === 'accountant' && ['master', 'ceo', 'cc_ref', 'admin', 'accountant', 'accountant_asst'].includes(u.role as string);
-                const canDel = isAdminPlus && canEdit && !isHigher;
+                const canDel = canArchiveUsers && canEdit && !isHigher
+                  && (currentUser?.role !== 'accountant' || canAccountantOffboardRole(u.role));
                 const canChangeRole = canEdit && !isHigher && !isAccountantRestrictedTarget;
                 const canChangePosition = canEditPositionTitle && u.id !== currentUser?.id && !isAccountantRestrictedTarget;
                 return (
@@ -1148,7 +1151,7 @@ export default function UserManagement() {
                       )}
                     </td>
                     <td style={{ fontSize: '0.72rem' }}>{u.created_at ? new Date(u.created_at).toLocaleDateString('ko-KR') : '-'}</td>
-                    <td onClick={(e) => e.stopPropagation()}>{canDel && <button className="btn btn-sm btn-danger" onClick={() => handleDelete(u.id, u.name)}><Trash2 size={13} /></button>}</td>
+                    <td onClick={(e) => e.stopPropagation()}>{canDel && <button className="btn btn-sm btn-danger" title="퇴사 보관 처리" onClick={() => handleDelete(u.id, u.name)}><Trash2 size={13} /> 퇴사 처리</button>}</td>
                   </tr>
                 );
               })}

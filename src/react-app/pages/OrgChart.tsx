@@ -9,6 +9,7 @@ import { Users, Plus, Trash2, Settings, UserMinus, Pencil, Shield, ChevronRight,
 import Select from '../components/Select';
 import { useDepartments } from '../hooks/useDepartments';
 import { findUserOption, groupUserOptions } from '../lib/userSelectOptions';
+import { canAccountantOffboardRole } from '../../shared/user-offboarding-access';
 
 const STORAGE_KEY = 'myauction_org_tree';
 const TIER_KEY = 'myauction_org_tiers';
@@ -152,6 +153,8 @@ export default function OrgChart() {
   } | null>(null);
 
   const canEdit = currentUser && ['master', 'ceo', 'admin'].includes(currentUser.role);
+  const canRemovePerson = (user: User | null | undefined) => !!currentUser && !!user
+    && (canEdit || (currentUser.role === 'accountant' && canAccountantOffboardRole(user.role)));
 
   const load = useCallback(async () => {
     const uRes = await api.users.list();
@@ -224,7 +227,7 @@ export default function OrgChart() {
   }, []);
 
   const usedIds = getAllUserIds(tree);
-  const poolUsers = users.filter((u) => u.role !== 'master' && !usedIds.includes(u.id));
+  const poolUsers = users.filter((u) => u.role !== 'master' && u.role !== 'resigned' && !usedIds.includes(u.id));
   const filteredPool = poolUsers.filter((u) =>
     u.name.includes(poolSearch) || u.email.includes(poolSearch) ||
     (u.department || '').includes(poolSearch) || (u.position_title || '').includes(poolSearch)
@@ -296,15 +299,18 @@ export default function OrgChart() {
   };
 
   // 인원 비우기 (노드는 유지, userId만 제거)
-  const handleUnassign = (id: string) => {
-    const updated = JSON.parse(JSON.stringify(tree)) as OrgNode[];
-    const node = findNode(updated, id);
+  const handleUnassign = async (id: string) => {
+    const node = findNode(tree, id);
     if (!node || !node.userId) return;
     const u = getUserById(node.userId);
-    if (!confirm(`"${node.label}"에서 ${u?.name || '인원'}을 비우시겠습니까? (자리는 유지)`)) return;
-    node.label = node.label.replace(/ — .+$/, '');
-    node.userId = undefined;
-    save(updated);
+    if (!u || !canRemovePerson(u)) return;
+    if (!confirm(`조직도에서 ${u.name}님을 제거하시겠습니까?\n계정과 과거 업무 기록은 삭제되지 않습니다.`)) return;
+    try {
+      await api.org.removeUser(u.id);
+      await load();
+    } catch (e: any) {
+      alert(e.message || '조직도 인원 제거에 실패했습니다.');
+    }
   };
 
   const handleDelete = (id: string) => {
@@ -481,14 +487,17 @@ export default function OrgChart() {
             {u && <div className="ocm-pos">{u.position_title || ROLE_LABELS[u.role]}</div>}
           </div>
           {hasChildren && <span className="ocm-badge">{node.children.length}</span>}
-          {canEdit && (
+          {(canEdit || canRemovePerson(u)) && (
             <div className="ocm-actions">
-              <button className="oc-card-btn" title="하위 추가" onClick={(e) => { e.stopPropagation(); setAddingTo(node.id); setAddLabel(''); setAddUserId(''); setAddTier(Math.min(node.tier + 1, 5)); setAddType('dept'); }}>
+              {canEdit && <button className="oc-card-btn" title="하위 추가" onClick={(e) => { e.stopPropagation(); setAddingTo(node.id); setAddLabel(''); setAddUserId(''); setAddTier(Math.min(node.tier + 1, 5)); setAddType('dept'); }}>
                 <Plus size={10} />
-              </button>
-              <button className="oc-card-btn oc-card-btn-del" title="삭제" onClick={(e) => { e.stopPropagation(); handleDelete(node.id); }}>
+              </button>}
+              {u && canRemovePerson(u) && <button className="oc-card-btn oc-card-btn-del" title="조직도에서 인원 제거" onClick={(e) => { e.stopPropagation(); void handleUnassign(node.id); }}>
+                <UserMinus size={10} />
+              </button>}
+              {canEdit && <button className="oc-card-btn oc-card-btn-del" title="조직 노드 삭제" onClick={(e) => { e.stopPropagation(); handleDelete(node.id); }}>
                 <Trash2 size={10} />
-              </button>
+              </button>}
             </div>
           )}
         </div>
@@ -583,19 +592,19 @@ export default function OrgChart() {
                 <div className="oc-card-hint">드래그 배치</div>
               )}
             </div>
-            {canEdit && (
+            {(canEdit || canRemovePerson(u)) && (
               <div className="oc-card-actions">
-                <button className="oc-card-btn" title="하위 추가" onClick={(e) => { e.stopPropagation(); setAddingTo(node.id); setAddLabel(''); setAddUserId(''); setAddTier(Math.min(node.tier + 1, 5)); setAddType('dept'); }}>
+                {canEdit && <button className="oc-card-btn" title="하위 추가" onClick={(e) => { e.stopPropagation(); setAddingTo(node.id); setAddLabel(''); setAddUserId(''); setAddTier(Math.min(node.tier + 1, 5)); setAddType('dept'); }}>
                   <Plus size={9} />
-                </button>
-                {u && (
-                  <button className="oc-card-btn" title="인원 비우기" onClick={(e) => { e.stopPropagation(); handleUnassign(node.id); }}>
+                </button>}
+                {u && canRemovePerson(u) && (
+                  <button className="oc-card-btn oc-card-btn-del" title="조직도에서 인원 제거" onClick={(e) => { e.stopPropagation(); void handleUnassign(node.id); }}>
                     <UserMinus size={9} />
                   </button>
                 )}
-                <button className="oc-card-btn oc-card-btn-del" title="삭제" onClick={(e) => { e.stopPropagation(); handleDelete(node.id); }}>
+                {canEdit && <button className="oc-card-btn oc-card-btn-del" title="조직 노드 삭제" onClick={(e) => { e.stopPropagation(); handleDelete(node.id); }}>
                   <Trash2 size={9} />
-                </button>
+                </button>}
               </div>
             )}
           </div>

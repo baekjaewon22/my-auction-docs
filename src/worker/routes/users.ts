@@ -17,6 +17,8 @@ import {
 } from '../lib/employment-conversion';
 import { reinitUserLeave } from './leave';
 import { requiresEmployeeLogin } from '../../shared/employment-access';
+import { canAccountantOffboardRole } from '../../shared/user-offboarding-access';
+import { removeUserFromOrg } from '../lib/org-user-removal';
 
 const users = new Hono<AuthEnv>();
 users.use('*', authMiddleware);
@@ -242,6 +244,10 @@ users.put('/:id/role', requireRole('master', 'ceo', 'admin', 'accountant'), asyn
   await db.prepare(
     "UPDATE users SET role = ?, branch = ?, department = ?, resigned_at = ?, updated_at = datetime('now') WHERE id = ?"
   ).bind(newRole, branch !== undefined ? normalizeBranchName(branch) : existing.branch, nextDepartment, nextResignedAt, id).run();
+
+  if (newRole === 'resigned' && existing.role !== 'resigned') {
+    await removeUserFromOrg(db, id, existing.position_title || '');
+  }
 
   return c.json({ success: true });
 });
@@ -952,7 +958,7 @@ users.put('/:id/convert-to-freelancer', requireRole('master', 'ceo', 'accountant
 // Approved accounts are never physically deleted. Past schedules, journals,
 // payroll snapshots and sales all retain the same user_id, so "delete" means
 // deactivating the login and archiving the person as resigned.
-users.delete('/:id', requireRole('master', 'ceo', 'admin'), async (c) => {
+users.delete('/:id', requireRole('master', 'ceo', 'admin', 'accountant'), async (c) => {
   const id = c.req.param('id');
   const currentUser = c.get('user');
   const db = c.env.DB;
@@ -965,6 +971,10 @@ users.delete('/:id', requireRole('master', 'ceo', 'admin'), async (c) => {
   // 관리자는 본인 지사 사용자만 삭제 가능
   if (currentUser.role === 'admin' && !sameBranchName(target.branch, currentUser.branch)) {
     return c.json({ error: '본인 지사 사용자만 삭제할 수 있습니다.' }, 403);
+  }
+
+  if (currentUser.role === 'accountant' && !canAccountantOffboardRole(target.role)) {
+    return c.json({ error: '총무담당은 관리자·대표·총무 계정을 퇴사 처리할 수 없습니다.' }, 403);
   }
 
   const hierarchy: Record<string, number> = { master: 1, ceo: 2, admin: 3, accountant: 3, accountant_asst: 4, manager: 4, member: 5 };
@@ -985,7 +995,9 @@ users.delete('/:id', requireRole('master', 'ceo', 'admin'), async (c) => {
     WHERE id = ?
   `).bind(id).run();
 
-  return c.json({ success: true, archived: true });
+  const removedOrgNodes = await removeUserFromOrg(db, id, target.position_title || '');
+
+  return c.json({ success: true, archived: true, removed_org_nodes: removedOrgNodes });
 });
 
 // PUT /api/users/:id - 프로필 수정 (본인: phone/branch/dept/password, 상위: 모든 필드)

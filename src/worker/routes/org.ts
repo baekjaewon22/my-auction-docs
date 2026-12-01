@@ -6,6 +6,8 @@ import { applyBranchApprovalOverride, ensureBranchApprovalOverridesTable } from 
 import { recreateAlertsForDoc } from '../lib/approval-alerts';
 import { dispatchApprovalAlerts } from '../lib/approval-alerts-dispatcher';
 import { EXPENSE_RECEIPT_TEMPLATE_ID } from '../../shared/expense-receipt';
+import { canAccountantOffboardRole } from '../../shared/user-offboarding-access';
+import { removeUserFromOrg } from '../lib/org-user-removal';
 
 const org = new Hono<AuthEnv>();
 org.use('*', authMiddleware);
@@ -188,6 +190,25 @@ org.delete('/node/:id', requireRole('master', 'ceo', 'admin'), async (c) => {
   const db = c.env.DB;
   await db.prepare('DELETE FROM org_nodes WHERE id = ?').bind(id).run();
   return c.json({ success: true });
+});
+
+// DELETE /api/org/user/:userId — 조직 구조는 유지하고 특정 인원만 제거
+org.delete('/user/:userId', requireRole('master', 'ceo', 'admin', 'accountant'), async (c) => {
+  const userId = c.req.param('userId');
+  const currentUser = c.get('user');
+  const db = c.env.DB;
+  if (userId === currentUser.sub) return c.json({ error: '본인은 조직도에서 제거할 수 없습니다.' }, 400);
+
+  const target = await db.prepare(
+    'SELECT id, role, position_title FROM users WHERE id = ? AND approved = 1'
+  ).bind(userId).first<{ id: string; role: string; position_title: string }>();
+  if (!target) return c.json({ error: '사용자를 찾을 수 없습니다.' }, 404);
+  if (currentUser.role === 'accountant' && !canAccountantOffboardRole(target.role)) {
+    return c.json({ error: '총무담당은 관리자·대표·총무 계정을 조직도에서 제거할 수 없습니다.' }, 403);
+  }
+
+  const removed = await removeUserFromOrg(db, userId, target.position_title || '');
+  return c.json({ success: true, removed });
 });
 
 // GET /api/org/chain/:userId — 특정 유저의 결재선 계산

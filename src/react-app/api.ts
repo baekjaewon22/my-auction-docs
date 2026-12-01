@@ -853,6 +853,8 @@ export const api = {
     list: () => request<{ nodes: import('./types').OrgNodeDB[] }>('/org'),
     sync: (nodes: { id: string; label: string; user_id?: string; parent_id?: string; tier: number; sort_order: number }[]) =>
       request<{ success: boolean; count: number }>('/org/sync', { method: 'PUT', body: JSON.stringify({ nodes }) }),
+    removeUser: (userId: string) =>
+      request<{ success: boolean; removed: number }>('/org/user/' + encodeURIComponent(userId), { method: 'DELETE' }),
     chain: (userId: string) =>
       request<{ chain: { user_id: string; name: string; tier: number; label: string }[]; type: string }>('/org/chain/' + userId),
     branchApprovers: () =>
