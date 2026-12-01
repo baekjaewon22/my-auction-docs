@@ -90,7 +90,7 @@ type WithholdingSettlementDraft = {
 };
 
 type WithholdingCalculatorResult = {
-  R: number; C: number; W: number; B: number; T: number;
+  R: number; G: number; C: number; W: number; B: number; T: number;
   income: number; local: number; T0: number; A: number; F: number; P: number;
   S: number; E: number; SYS_TAX: number; L: number;
   payrollDeduction: number; payrollTax: number; payrollExtra: number; payrollCheck: number;
@@ -104,6 +104,7 @@ function buildWithholdingCalculatorMemo(name: string, month: string, result: Wit
   return [
     WITHHOLDING_CALCULATOR_MEMO_START,
     `대상: ${name} · ${month.replace('-', '년 ')}월`,
+    `입력 기준: 세전급여 G ${money(result.G)} / 근로자 4대보험 E ${money(result.E)} / 회사 4대보험 C ${money(result.C)} / 합계 S ${money(result.S)}${result.L ? ` / 근소세 L ${money(result.L)}` : ' / 근소세 없음'}`,
     `추가 정산 항목: tax / 원천징수 면제 ✓ / 비율 면제 ✓ / ${money(result.payrollExtra)} 추가`,
     `추가 공제 항목: tax 근소세 / 세전 공제(비과세 처리) / ${money(result.payrollDeduction)} 공제`,
     `전산 산식: R ${money(result.R)} - SYS_TAX ${money(result.SYS_TAX)} + A ${money(result.A)} - S ${money(result.S)}${result.L ? ` - L ${money(result.L)}` : ''} = F ${money(result.F)}`,
@@ -527,11 +528,21 @@ export default function Payroll({ initialTab = 'payroll', requireBranchSelection
         alert('적용할 담당자의 급여정산서를 먼저 불러와 주세요.');
         return;
       }
+      const expectedContextKey = `${selectedUserId}:${selectedMonth}`;
+      if (event.data.contextKey !== expectedContextKey) {
+        alert('다른 담당자 또는 정산월에서 계산한 결과입니다. 계산기를 닫고 현재 급여정산서에서 다시 열어 주세요.');
+        return;
+      }
       if (internalMemoLoading || internalMemoSaving || internalMemoLoadError) {
         alert('내부 정산메모를 불러온 뒤 다시 적용해 주세요.');
         return;
       }
       const result = event.data.result as WithholdingCalculatorResult;
+      const currentPrefill = withholdingCalculatorPrefill(data, selectedMonth);
+      if (!currentPrefill || result.R !== currentPrefill.revenue || result.SYS_TAX !== currentPrefill.systemTax) {
+        alert('현재 급여정산서의 수입금액 또는 전산 원천세와 계산 결과가 다릅니다. 급여자료를 다시 불러와 주세요.');
+        return;
+      }
       const block = buildWithholdingCalculatorMemo(String(data.user.name), selectedMonth, result);
       const content = mergeWithholdingCalculatorMemo(internalMemo, block);
       if (content.length > 2000) {
@@ -2222,7 +2233,7 @@ export default function Payroll({ initialTab = 'payroll', requireBranchSelection
                   allow="clipboard-write"
                   onLoad={(event) => {
                     const prefill = withholdingCalculatorPrefill(data, selectedMonth);
-                    if (prefill) event.currentTarget.contentWindow?.postMessage({ type: 'payroll-withholding-calculator:prefill', ...prefill }, '*');
+                    if (prefill) event.currentTarget.contentWindow?.postMessage({ type: 'payroll-withholding-calculator:prefill', contextKey: `${selectedUserId}:${selectedMonth}`, ...prefill }, '*');
                   }}
                 />
               </section>

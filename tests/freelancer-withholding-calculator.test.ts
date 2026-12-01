@@ -35,7 +35,24 @@ test('calculator matches the documented sample with integer tax truncation', () 
   const context = vm.createContext({ Math });
   vm.runInContext(`const RATE_PERCENT=50; ${taxSource}; ${payrollTaxSource}; ${calculateSource}; result=calculate({useSales:false,revenue:5196810,G:2156880,E:260240,S:517430,SYS_TAX:171490,L:0});`, context);
   const result = JSON.parse(JSON.stringify((context as { result: unknown }).result));
-  assert.deepEqual(result, { R:5196810,C:257190,W:1896640,B:2782740,T:91820,income:83480,local:8340,T0:171490,A:79670,F:4587560,P:2690920,S:517430,E:260240,SYS_TAX:171490,L:0,payrollDeduction:517430,payrollTax:154410,payrollExtra:62590,payrollCheck:4587560,check:true });
+  assert.deepEqual(result, { R:5196810,G:2156880,C:257190,W:1896640,B:2782740,T:91820,income:83480,local:8340,T0:171490,A:79670,F:4587560,P:2690920,S:517430,E:260240,SYS_TAX:171490,L:0,payrollDeduction:517430,payrollTax:154410,payrollExtra:62590,payrollCheck:4587560,check:true });
+});
+
+test('self test never overwrites the active payroll inputs', () => {
+  const handler = html.match(/\$\('testButton'\)\.onclick=\(\)=>\{[\s\S]*?(?=\n {2}loadPinned\(\))/)?.[0];
+  assert.ok(handler, 'self-test handler must exist');
+  assert.doesNotMatch(handler, /\$\(id\)\.value/);
+  assert.match(handler, /calculate\(sample\)/);
+  assert.match(handler, /입력값 변경 없이 검증 완료/);
+});
+
+test('calculator scopes pinned values and apply requests to the selected user and month', () => {
+  assert.match(html, /withholdingCalc:\$\{activeContextKey\}/);
+  assert.match(html, /contextKey:activeContextKey/);
+  assert.match(html, /current\.revenue!==expectedRevenue/);
+  const payroll = readFileSync(new URL('../src/react-app/pages/Payroll.tsx', import.meta.url), 'utf8');
+  assert.match(payroll, /const expectedContextKey = `\$\{selectedUserId\}:\$\{selectedMonth\}`/);
+  assert.match(payroll, /result\.R !== currentPrefill\.revenue/);
 });
 
 test('payroll exposes the calculator only to master, ceo, and accountant roles', () => {
