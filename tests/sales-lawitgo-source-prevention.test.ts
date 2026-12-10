@@ -99,6 +99,22 @@ test('일반 수정 API는 낙찰 유형의 양방향 변경을 모두 막는다
   assert.match(updateRoute, /낙찰 매출의 유형은 일반 수정에서 변경할 수 없습니다/);
 });
 
+test('마스터 낙찰 전환은 필수정보 검증·급여 잠금·Lawitgo 스냅샷을 함께 처리한다', () => {
+  const conversionRoute = sourceBetween(
+    routeSource,
+    "sales.put('/:id/convert-to-winning', requireRole('master')",
+    "sales.put('/:id', async (c) =>",
+  );
+  assert.match(conversionRoute, /lockedPayrollPeriodContainingSale/);
+  assert.match(conversionRoute, /validateLawitgoWinningOverrideInput/);
+  assert.match(conversionRoute, /INSERT INTO lawitgo_winning_overrides/);
+  assert.match(conversionRoute, /stageLawitgoWinningOutbox/);
+  assert.match(conversionRoute, /type = '낙찰'/);
+  assert.match(pageSource, /api\.sales\.convertToWinning/);
+  assert.match(pageSource, /낙찰 전환은 마스터만 할 수 있습니다/);
+  assert.match(pageSource, /저장하면 기존 \{winningConversion\.record\.type\} 매출이 낙찰로 바뀌고/);
+});
+
 test('Lawitgo 발송 중·완료 매출은 모든 업무성과 삭제 경로에서 보호한다', () => {
   const cleanup = sourceBetween(
     routeSource,

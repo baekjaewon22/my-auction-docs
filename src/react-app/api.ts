@@ -1240,6 +1240,8 @@ export const api = {
       request<{ success: boolean; id: string }>('/sales', { method: 'POST', body: JSON.stringify(data) }),
     update: (id: string, data: { type?: string; type_detail?: string; client_name?: string; depositor_name?: string; depositor_different?: boolean; amount?: number; contract_date?: string; deposit_date?: string; payment_type?: string; receipt_type?: string; receipt_phone?: string; card_deposit_date?: string; tax_invoice_date?: string; tax_invoice_type?: string }) =>
       request('/sales/' + id, { method: 'PUT', body: JSON.stringify(data) }),
+    convertToWinning: (id: string, data: { auction_kind: 'court' | 'public'; court?: string; case_number: string; property_type: string; winning_date: string; client_phone: string }) =>
+      request<{ success: boolean; id: string; type: '낙찰' }>('/sales/' + id + '/convert-to-winning', { method: 'PUT', body: JSON.stringify(data) }),
     delete: (id: string) =>
       request('/sales/' + id, { method: 'DELETE' }),
     deleteByEntry: (entryId: string) =>

@@ -428,6 +428,16 @@ export default function Sales() {
   const [hoveredMissingReason, setHoveredMissingReason] = useState<{ id: string; reason: string; x: number; y: number } | null>(null);
   // 상세 팝업
   const [detailRecord, setDetailRecord] = useState<SalesRecord | null>(null);
+  const [winningConversion, setWinningConversion] = useState<{
+    record: SalesRecord;
+    auction_kind: 'court' | 'public';
+    court: string;
+    case_number: string;
+    property_type: string;
+    winning_date: string;
+    client_phone: string;
+  } | null>(null);
+  const [winningConversionSaving, setWinningConversionSaving] = useState(false);
   const detailRecordId = detailRecord?.id;
   const detailScrollYRef = useRef(0);
   const closingDetailRef = useRef(false);
@@ -457,6 +467,42 @@ export default function Sales() {
       } catch { setDetailRecord(r); }
     } else {
       setDetailRecord(r);
+    }
+  };
+
+  const startWinningConversion = (record: SalesRecord) => {
+    setDetailRecord(null);
+    setWinningConversion({
+      record,
+      auction_kind: 'court',
+      court: '',
+      case_number: '',
+      property_type: '',
+      winning_date: record.contract_date || new Date().toISOString().slice(0, 10),
+      client_phone: record.client_phone || '',
+    });
+  };
+
+  const submitWinningConversion = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!winningConversion || winningConversionSaving) return;
+    setWinningConversionSaving(true);
+    try {
+      await api.sales.convertToWinning(winningConversion.record.id, {
+        auction_kind: winningConversion.auction_kind,
+        court: winningConversion.auction_kind === 'public' ? '' : winningConversion.court.trim(),
+        case_number: winningConversion.case_number.trim(),
+        property_type: winningConversion.property_type.trim(),
+        winning_date: winningConversion.winning_date,
+        client_phone: winningConversion.client_phone.trim(),
+      });
+      setWinningConversion(null);
+      await load(true);
+      alert('낙찰 매출로 정정하고 Lawitgo 발송대기에 반영했습니다.');
+    } catch (error: any) {
+      alert(error?.message || '낙찰 매출로 정정하지 못했습니다.');
+    } finally {
+      setWinningConversionSaving(false);
     }
   };
 
@@ -2931,6 +2977,15 @@ export default function Sales() {
                   {isMaster ? (
                     <select className="form-input" defaultValue={detailRecord.type} style={{ width: '100%', fontSize: '0.9rem', fontWeight: 600, marginTop: 2 }}
                       onChange={async (e) => {
+                        if (e.target.value === '낙찰' && detailRecord.type !== '낙찰') {
+                          if (role !== 'master') {
+                            e.target.value = detailRecord.type;
+                            alert('낙찰 전환은 마스터만 할 수 있습니다.');
+                            return;
+                          }
+                          startWinningConversion(detailRecord);
+                          return;
+                        }
                         try { await api.sales.update(detailRecord.id, { type: e.target.value }); setDetailRecord(null); load(true); } catch (err: any) { alert(err.message); }
                       }}>
                       {TYPE_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
@@ -3379,6 +3434,59 @@ export default function Sales() {
                 );
               })()}
             </div>
+          </div>
+        </div>
+      )}
+      {winningConversion && (
+        <div className="modal-overlay" onClick={(event) => event.stopPropagation()}>
+          <div className="journal-popup" onClick={(event) => event.stopPropagation()} style={{ maxWidth: 620 }}>
+            <div className="journal-popup-header">
+              <h3 style={{ margin: 0 }}>낙찰 매출로 정정</h3>
+              <button type="button" className="btn-close" aria-label="낙찰 정정 창 닫기"
+                disabled={winningConversionSaving} onClick={() => setWinningConversion(null)}>×</button>
+            </div>
+            <form onSubmit={submitWinningConversion} style={{ padding: '16px 20px' }}>
+              <div style={{ padding: 12, marginBottom: 14, borderRadius: 8, background: '#fff8e1', color: '#6d4c00', fontSize: '0.78rem', lineHeight: 1.5 }}>
+                <strong>{winningConversion.record.client_name}</strong> · {formatCurrency(winningConversion.record.amount)}<br />
+                저장하면 기존 {winningConversion.record.type} 매출이 낙찰로 바뀌고 아래 정보가 Lawitgo 발송대기에 등록됩니다.
+              </div>
+              <div className="mobile-stack-grid" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+                <div><label className="form-label">낙찰 구분</label>
+                  <select className="form-input" value={winningConversion.auction_kind}
+                    onChange={(event) => setWinningConversion(value => value && ({ ...value, auction_kind: event.target.value as 'court' | 'public' }))}>
+                    <option value="court">경매</option><option value="public">공매</option>
+                  </select>
+                </div>
+                <div><label className="form-label">실제 낙찰일 *</label>
+                  <input className="form-input" type="date" required value={winningConversion.winning_date}
+                    onChange={(event) => setWinningConversion(value => value && ({ ...value, winning_date: event.target.value }))} />
+                </div>
+                {winningConversion.auction_kind !== 'public' && (
+                  <div><label className="form-label">관할법원 *</label>
+                    <input className="form-input" required value={winningConversion.court} placeholder="예: 수원지방법원 여주지원"
+                      onChange={(event) => setWinningConversion(value => value && ({ ...value, court: event.target.value }))} />
+                  </div>
+                )}
+                <div><label className="form-label">{winningConversion.auction_kind === 'public' ? '물건번호' : '사건번호'} *</label>
+                  <input className="form-input" required value={winningConversion.case_number} placeholder={winningConversion.auction_kind === 'public' ? '공매 물건번호' : '예: 2025타경31270'}
+                    onChange={(event) => setWinningConversion(value => value && ({ ...value, case_number: event.target.value }))} />
+                </div>
+                <div><label className="form-label">물건종류 *</label>
+                  <input className="form-input" required value={winningConversion.property_type} placeholder="예: 아파트"
+                    onChange={(event) => setWinningConversion(value => value && ({ ...value, property_type: event.target.value }))} />
+                </div>
+                <div><label className="form-label">고객 전화번호 *</label>
+                  <input className="form-input" required value={winningConversion.client_phone} placeholder="010-0000-0000"
+                    onChange={(event) => setWinningConversion(value => value && ({ ...value, client_phone: formatPhone(event.target.value) }))} />
+                </div>
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 18 }}>
+                <button type="button" className="btn" disabled={winningConversionSaving} onClick={() => setWinningConversion(null)}>취소</button>
+                <button type="submit" className="btn btn-primary" disabled={winningConversionSaving}>
+                  {winningConversionSaving ? '정정 중...' : '낙찰로 정정'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

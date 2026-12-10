@@ -45,6 +45,7 @@ import {
   type LawitgoWinningOverrideContext,
   type ValidatedLawitgoWinningOverride,
   prepareLawitgoWinningOverrideContext,
+  stageLawitgoWinningOutbox,
   upsertLawitgoWinningOverride,
   upsertValidatedLawitgoWinningOverride,
   validateLawitgoWinningOverrideInput,
@@ -1246,6 +1247,118 @@ sales.put('/:id/proxy', async c => {
 });
 
 // PUT /api/sales/:id — 매출 내역 수정 (본인 건, pending 상태만)
+sales.put('/:id/convert-to-winning', requireRole('master'), async (c) => {
+  const id = c.req.param('id');
+  const user = c.get('user');
+  const db = c.env.DB;
+  const body = await c.req.json<{
+    auction_kind?: 'court' | 'public';
+    court?: string;
+    case_number?: string;
+    property_type?: string;
+    winning_date?: string;
+    client_phone?: string;
+  }>();
+
+  const record = await db.prepare('SELECT * FROM sales_records WHERE id = ?').bind(id).first<any>();
+  if (!record) return c.json({ error: '매출 내역을 찾을 수 없습니다.' }, 404);
+  if (record.type === '낙찰') return c.json({ error: '이미 낙찰 매출로 등록된 내역입니다.' }, 409);
+  if (['refunded', 'refund_requested'].includes(record.status)) {
+    return c.json({ error: '환불 처리 중이거나 완료된 매출은 낙찰로 전환할 수 없습니다.' }, 409);
+  }
+  const completedRecovery = await db.prepare(
+    'SELECT 1 AS found FROM refund_recovery_resolutions WHERE sales_record_id = ?'
+  ).bind(id).first<{ found: number }>();
+  if (completedRecovery) {
+    return c.json({ error: '급여에서 회수 완료된 매출은 낙찰로 전환할 수 없습니다.' }, 409);
+  }
+  const lockedPayrollPeriod = await lockedPayrollPeriodContainingSale(db, record.user_id, id);
+  if (lockedPayrollPeriod) {
+    return c.json({
+      error: `${lockedPayrollPeriod} 확정 급여에 반영된 매출은 낙찰로 전환할 수 없습니다. 먼저 해당 급여를 확정 취소해주세요.`,
+      payroll_period: lockedPayrollPeriod,
+    }, 409);
+  }
+
+  const winningDate = String(body.winning_date || '').trim();
+  const winningInput = buildSalesWinningOverrideInput({
+    auction_kind: body.auction_kind,
+    client_name: record.client_name,
+    client_phone: body.client_phone || record.client_phone,
+    contract_date: winningDate,
+    court: body.court,
+    case_number: body.case_number,
+    property_type: body.property_type,
+  }, record.user_id);
+
+  let validated: ValidatedLawitgoWinningOverride;
+  try {
+    validated = await validateLawitgoWinningOverrideInput(db, winningInput);
+  } catch (error) {
+    if (error instanceof LawitgoWinningOverrideError) return c.json({ error: error.message }, error.status);
+    throw error;
+  }
+
+  const nextTypeDetail = winningAuctionDetail(validated, record.type_detail);
+  const results = await db.batch([
+    db.prepare(`
+      UPDATE sales_records
+      SET type = '낙찰', type_detail = ?, contract_date = ?, client_phone = ?, updated_at = datetime('now', '+9 hours')
+      WHERE id = ? AND type = ?
+        AND status NOT IN ('refunded', 'refund_requested')
+        AND NOT EXISTS (SELECT 1 FROM refund_recovery_resolutions WHERE sales_record_id = ?)
+        AND ${NO_LOCKED_PAYROLL_SALE_SQL}
+    `).bind(
+      nextTypeDetail, validated.winningDate, validated.customerPhone,
+      id, record.type, id,
+      record.user_id, id, id,
+    ),
+    db.prepare(`
+      INSERT INTO lawitgo_winning_overrides (
+        sales_record_id, customer_name, customer_phone, court, case_number,
+        property_type, winning_date, assignee_user_id, updated_by, auction_kind
+      )
+      SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+      WHERE EXISTS (SELECT 1 FROM sales_records WHERE id = ? AND type = '낙찰')
+      ON CONFLICT(sales_record_id) DO UPDATE SET
+        customer_name = excluded.customer_name,
+        customer_phone = excluded.customer_phone,
+        court = excluded.court,
+        case_number = excluded.case_number,
+        property_type = excluded.property_type,
+        winning_date = excluded.winning_date,
+        assignee_user_id = excluded.assignee_user_id,
+        updated_by = excluded.updated_by,
+        auction_kind = excluded.auction_kind,
+        updated_at = datetime('now', '+9 hours')
+    `).bind(
+      id, validated.customerName, validated.customerPhone, validated.court, validated.caseNumber,
+      validated.propertyType, validated.winningDate, validated.assigneeUserId, user.sub,
+      validated.auctionKind || 'court', id,
+    ),
+  ]);
+  if (Number(results[0]?.meta?.changes ?? 0) === 0) {
+    return c.json({ error: '매출 또는 급여 상태가 변경되어 낙찰 전환을 중단했습니다. 새로고침 후 다시 시도해주세요.' }, 409);
+  }
+
+  await stageLawitgoWinningOutbox(db);
+  const nextRecord = {
+    ...record,
+    type: '낙찰',
+    type_detail: nextTypeDetail,
+    contract_date: validated.winningDate,
+    client_phone: validated.customerPhone,
+  };
+  await logActivity(db, user as LogUser, {
+    action: 'update', target_id: id, target_label: recordLabel(nextRecord),
+    diff_summary: `마스터 낙찰 전환: ${record.type} → 낙찰 / ${validated.court || '공매'} ${validated.caseNumber}`,
+    before: record,
+    after: nextRecord,
+  }, getSourcePage(c));
+
+  return c.json({ success: true, id, type: '낙찰' });
+});
+
 sales.put('/:id', async (c) => {
   const id = c.req.param('id');
   const user = c.get('user');
