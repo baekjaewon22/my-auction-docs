@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import type { AuthEnv } from '../types';
 import { authMiddleware, requireRole } from '../middleware/auth';
+import { ensureDatabaseTask } from '../lib/ensure-once';
 
 const announcementPopups = new Hono<AuthEnv>();
 announcementPopups.use('*', authMiddleware);
@@ -8,7 +9,8 @@ announcementPopups.use('*', authMiddleware);
 const WRITE_ROLES = ['master', 'ceo', 'cc_ref', 'admin', 'accountant', 'accountant_asst'] as const;
 
 async function ensurePopupSchema(db: D1Database): Promise<void> {
-  await db.prepare(`
+  return ensureDatabaseTask(db, 'announcement-popups-schema-v1', async () => {
+    await db.prepare(`
     CREATE TABLE IF NOT EXISTS announcement_popups (
       id TEXT PRIMARY KEY,
       title TEXT NOT NULL,
@@ -23,25 +25,8 @@ async function ensurePopupSchema(db: D1Database): Promise<void> {
       updated_at TEXT NOT NULL DEFAULT (datetime('now', '+9 hours'))
     )
   `).run();
-  await db.prepare('CREATE INDEX IF NOT EXISTS idx_announcement_popups_active ON announcement_popups(enabled, start_at, end_at)').run();
-
-  await db.prepare(`
-    INSERT OR IGNORE INTO announcement_popups (
-      id, title, content, enabled, start_at, end_at, dismiss_days, created_by, updated_by
-    ) VALUES (?, ?, ?, 1, date('now', '+9 hours'), NULL, 7, 'system', 'system')
-  `).bind(
-    'template-change-myungseung-20260703',
-    '브리핑 자료 및 권리분석보증서 템플릿 변경 안내',
-    `법무법인 명승으로 변경됨에 따라 브리핑 자료 및 권리분석보증서 템플릿이 변경되었습니다.
-
-현재 작성 중인 자료가 있는 경우에는 기존 템플릿을 그대로 사용해 주시고,
-다음 주부터 제출되는 자료는 변경된 템플릿을 사용해 주시기 바랍니다.
-
-변경된 자료는
-마이옥션 오피스 > 사내 커뮤니티 > 자료실에서 다운로드하실 수 있습니다.
-
-또한 계약서 등 관련 서류는 이폼사인에 변경 사항 반영이 완료되었습니다.`,
-  ).run();
+    await db.prepare('CREATE INDEX IF NOT EXISTS idx_announcement_popups_active ON announcement_popups(enabled, start_at, end_at)').run();
+  });
 }
 
 function normalizeDateTime(value: unknown): string {

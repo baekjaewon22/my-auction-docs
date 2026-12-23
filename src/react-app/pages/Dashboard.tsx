@@ -157,10 +157,11 @@ function AccountantLeaveNotice({
   sectionAction?: ReactNode;
   renderItemAction?: (leave: AccountantLeave) => ReactNode;
 }) {
+  const [renderedAt] = useState(() => Date.now());
   if (leaves.length === 0) return null;
 
-  const todayStr = new Date(Date.now() + 9 * 60 * 60 * 1000).toISOString().slice(0, 10);
-  const tomorrowStr = new Date(Date.now() + 9 * 60 * 60 * 1000 + 86400000).toISOString().slice(0, 10);
+  const todayStr = new Date(renderedAt + 9 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  const tomorrowStr = new Date(renderedAt + 9 * 60 * 60 * 1000 + 86400000).toISOString().slice(0, 10);
   const formatDate = (date: string) => date?.replace(/-/g, '.') || '';
 
   return (
@@ -222,14 +223,18 @@ function FreelancerDashboard() {
   const [bidResultRequirements, setBidResultRequirements] = useState<AuctionBidResultEntry[]>([]);
   const [inspectionBidRequirements, setInspectionBidRequirements] = useState<AuctionBidResultEntry[]>([]);
   const [loading, setLoading] = useState(true);
+  const [dashboardSalesToMonth] = useState(
+    () => new Date(Date.now() + 9 * 60 * 60 * 1000).toISOString().slice(0, 7),
+  );
+  const dashboardSalesFromMonth = `${Number(dashboardSalesToMonth.slice(0, 4)) - 1}-${dashboardSalesToMonth.slice(5, 7)}`;
 
   useEffect(() => {
     Promise.all([
       api.auctionSchedule.myBidResultRequirements().catch(() => null),
-      api.sales.list({}).catch(() => null),
-      api.adminNotes.list({ category: 'article_news' }).catch(() => null),
-      api.adminNotes.list({ category: 'legal_support', legal_subcategory: 'legal_terms' }).catch(() => null),
-      api.adminNotes.list({ category: 'notice' }).catch(() => null),
+      api.sales.list({ month: dashboardSalesFromMonth, month_end: dashboardSalesToMonth }).catch(() => null),
+      api.adminNotes.list({ category: 'article_news', page_size: 4 }).catch(() => null),
+      api.adminNotes.list({ category: 'legal_support', legal_subcategory: 'legal_terms', page_size: 3 }).catch(() => null),
+      api.adminNotes.list({ category: 'notice', page_size: 3 }).catch(() => null),
       api.leave.accountantLeaves().catch(() => null),
     ]).then(([bidResultRes, salesRes, newsRes, legalFactsRes, noticeRes, accountantLeavesRes]) => {
       if (bidResultRes) {
@@ -488,6 +493,7 @@ export default function Dashboard() {
   const [dupInspections, setDupInspections] = useState<{ case_no: string; court: string; item_no: string; user_names: string; user_count: number; first_date: string; last_date: string; branch?: string }[]>([]);
   const dupAllBranches = true;
   const [dismissedKeys, setDismissedKeys] = useState<Set<string>>(new Set());
+  const [dismissedAlertsLoaded, setDismissedAlertsLoaded] = useState(false);
   const [pendingSalesBranch, setPendingSalesBranch] = useState('');
   const [accountantLeaves, setAccountantLeaves] = useState<AccountantLeave[]>([]);
   const [coopAlerts, setCoopAlerts] = useState<any[]>([]);
@@ -497,6 +503,8 @@ export default function Dashboard() {
   const [driveStatus, setDriveStatus] = useState<{ last_backup_at: string | null; pending_count: number; connected: boolean } | null>(null);
   const [pushSetupStatus, setPushSetupStatus] = useState<WebPushSetupStatus | null>(null);
   const [loading, setLoading] = useState(true);
+  const dashboardSalesToMonth = new Date(Date.now() + 9 * 60 * 60 * 1000).toISOString().slice(0, 7);
+  const dashboardSalesFromMonth = `${Number(dashboardSalesToMonth.slice(0, 4)) - 1}-${dashboardSalesToMonth.slice(5, 7)}`;
   const canApprove = ['master', 'ceo', 'cc_ref', 'admin', 'manager', 'accountant'].includes(user?.role || '');
   const isExpenseReceiptAssistant = user?.role === 'accountant_asst'
     && (user as any)?.login_type !== 'freelancer';
@@ -622,30 +630,29 @@ export default function Dashboard() {
 
   useEffect(() => {
     (async () => {
-    // 삭제된 알림 목록을 먼저 완전히 받아온 후 데이터 로딩 시작
+    // 삭제된 알림도 다른 초기 데이터와 함께 병렬로 불러온다.
     let localDismissed = new Set<string>();
-    try {
-      const dRes = await api.journal.dismissedAlerts();
-      localDismissed = new Set(dRes.keys);
-      setDismissedKeys(localDismissed);
-    } catch { /* */ }
 
     // 본인 문서 (stats + 최근 5개) — 빠른 작은 응답 (limit 50, content 제외)
     // 알림 검사용 문서 (개인 신청서/출장 매칭) — 60일 이내, content 제외
     const sinceDate = new Date(Date.now() - 60 * 86400000).toISOString().slice(0, 19).replace('T', ' ');
+    const dismissedPromise = api.journal.dismissedAlerts().catch(() => ({ keys: [] }));
+    dismissedPromise.then((dismissedRes) => {
+      setDismissedKeys(new Set(dismissedRes.keys || []));
+      setDismissedAlertsLoaded(true);
+    });
     const promises: Promise<any>[] = [
+      dismissedPromise,
       api.documents.list({ author_id: 'me', fields: 'meta_only', limit: 50 }),
       api.documents.list({ since: sinceDate, exclude_drafts: true, fields: 'meta_only', limit: 1000 }),
       api.journal.list({ range: 'month' }),
     ];
     // 승인 권한자면 submitted 문서도 조회 (top role 분기에서 사용)
-    if (canApprove) {
-      promises.push(api.documents.list({ status: 'submitted', fields: 'meta_only', limit: 200 }));
-    }
+    promises.push(canApprove
+      ? api.documents.list({ status: 'submitted', fields: 'meta_only', limit: 200 })
+      : Promise.resolve(null));
     // 관리자면 취소신청 목록도 조회
-    if (isAdmin) {
-      promises.push(api.documents.cancelRequests());
-    }
+    promises.push(isAdmin ? api.documents.cancelRequests() : Promise.resolve(null));
 
     // 내 반려된 지출결의서 — 신청자 본인용 알림 카드 (수정 후 재제출 유도)
     api.expenseReceipts.list({ status: 'rejected', page_size: 50 })
@@ -657,7 +664,8 @@ export default function Dashboard() {
       .catch(() => setMyRejectedReceipts([]));
 
     Promise.all(promises)
-      .then(async ([myDocsRes, alertDocsRes, journalRes, submittedRes, cancelRes]) => {
+      .then(async ([dismissedRes, myDocsRes, alertDocsRes, journalRes, submittedRes, cancelRes]) => {
+        localDismissed = new Set(dismissedRes.keys || []);
         const myDocs = (myDocsRes.documents as Document[]) || [];
         setDocuments(myDocs);
         // 알림 매칭용 문서 (60일치, draft 제외)
@@ -723,13 +731,12 @@ export default function Dashboard() {
           depositsRes,
           accountantLeavesRes,
           coopRes,
-          dupRes,
           alimtalkRes,
           noticeRes,
           newsRes,
           legalFactsRes,
         ] = await Promise.all([
-          needSalesList ? api.sales.list({}).catch(() => null) : Promise.resolve(null),
+          needSalesList ? api.sales.list({ month: dashboardSalesFromMonth, month_end: dashboardSalesToMonth }).catch(() => null) : Promise.resolve(null),
           submittedDocsForSteps.length > 0
             ? api.documents.stepsBatch(submittedDocsForSteps.map(d => d.id)).catch(() => null)
             : Promise.resolve(null),
@@ -748,13 +755,12 @@ export default function Dashboard() {
           ((user as any)?.login_type !== 'freelancer' || user?.role === 'master')
             ? api.cooperation.dashboard().catch(() => null)
             : Promise.resolve(null),
-          api.journal.duplicateInspections(dupAllBranches).catch(() => null),
           (canSeeAccountingAlerts && ['accountant', 'accountant_asst'].includes(user?.role || '') && user?.id)
             ? api.users.getAlimtalkSettings(user.id).catch(() => null)
             : Promise.resolve(null),
-          api.adminNotes.list({ category: 'notice' }).catch(() => null),
-          api.adminNotes.list({ category: 'article_news' }).catch(() => null),
-          api.adminNotes.list({ category: 'legal_support', legal_subcategory: 'legal_terms' }).catch(() => null),
+          api.adminNotes.list({ category: 'notice', page_size: 3 }).catch(() => null),
+          api.adminNotes.list({ category: 'article_news', page_size: 4 }).catch(() => null),
+          api.adminNotes.list({ category: 'legal_support', legal_subcategory: 'legal_terms', page_size: 3 }).catch(() => null),
         ]);
 
         // ─── 결과 처리 ───
@@ -860,14 +866,6 @@ export default function Dashboard() {
         }
 
         // 10. 중복 임장
-        if (dupRes) {
-          setDupInspections((dupRes.duplicates || []).filter((d: any) => {
-            const legacyKey = `dup_${d.case_no}_${d.court}_${d.branch || ''}`;
-            const itemKey = `dup_${d.case_no}_${d.court}_${d.item_no || ''}_${d.branch || ''}`;
-            return !localDismissed.has(legacyKey) && !localDismissed.has(itemKey);
-          }));
-        }
-
         if (noticeRes) {
           setNoticeItems(dashboardNoticeItems(noticeRes.notes || []));
         }
@@ -890,10 +888,15 @@ export default function Dashboard() {
 
   // 중복 임장: 전 지사 토글 시 재조회
   useEffect(() => {
+    if (!dismissedAlertsLoaded) return;
     api.journal.duplicateInspections(dupAllBranches)
-      .then(res => setDupInspections(res.duplicates || []))
+      .then(res => setDupInspections((res.duplicates || []).filter((d: any) => {
+        const legacyKey = `dup_${d.case_no}_${d.court}_${d.branch || ''}`;
+        const itemKey = `dup_${d.case_no}_${d.court}_${d.item_no || ''}_${d.branch || ''}`;
+        return !dismissedKeys.has(legacyKey) && !dismissedKeys.has(itemKey);
+      })))
       .catch(() => {});
-  }, [dupAllBranches]);
+  }, [dupAllBranches, dismissedAlertsLoaded, dismissedKeys]);
 
   const stats = {
     total: documents.length,

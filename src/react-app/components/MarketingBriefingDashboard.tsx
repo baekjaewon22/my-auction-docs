@@ -6,11 +6,11 @@ import {
 import { useParams, useSearchParams } from 'react-router-dom';
 import { api } from '../api';
 import { useAuthStore } from '../store';
-import briefingHero from '../../../market_header.png';
+import briefingHero from '../../../market_header.webp';
 import instagramLogo from '../../../instar.jpg';
 import naverLogo from '../../../naver.jpg';
 import youtubeLogo from '../../../youtube.jpg';
-import crmLogo from '../../../crm+logo.png';
+import crmLogo from '../../../crm+logo.webp';
 
 type TabKey = 'overview' | 'analytics' | 'youtube' | 'instagram' | 'naver' | 'crm';
 type Briefing = {

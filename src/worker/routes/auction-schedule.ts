@@ -677,7 +677,9 @@ auctionSchedule.get('/my-bid-result-requirements', async (c) => {
     SELECT s.*, u.name AS user_name, u.role AS user_role, u.position_title
     FROM freelancer_auction_schedules s
     JOIN users u ON u.id = s.user_id
-    WHERE s.user_id = ? AND s.activity_type = '입찰' AND s.target_date <= date('now', '+9 hours')
+    WHERE s.user_id = ?
+      AND s.activity_type = '입찰'
+      AND s.target_date BETWEEN date('now', '+9 hours', '-14 days') AND date('now', '+9 hours')
     ORDER BY s.target_date, s.created_at
   `).bind(user.sub).all<any>();
   const now = new Date();

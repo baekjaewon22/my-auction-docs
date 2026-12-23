@@ -6,6 +6,7 @@ import { useNavigate } from 'react-router-dom';
 import Select from '../components/Select';
 import { normalizeBranchName, sameBranchName } from '../lib/branchAliases';
 import { flattenUserOptions, groupUserOptions } from '../lib/userSelectOptions';
+import { sanitizeHtml } from '../lib/sanitizeHtml';
 
 const PdfCanvasViewer = lazy(() => import('../components/PdfCanvasViewer'));
 
@@ -151,7 +152,7 @@ export default function MeetingMinutes() {
         const res = await api.minutes.get(item.id);
         // HTML → 텍스트 변환
         const div = document.createElement('div');
-        div.innerHTML = res.minute.converted_content || '';
+        div.innerHTML = sanitizeHtml(res.minute.converted_content || '');
         content = div.textContent || div.innerText || '';
       } else {
         content = `[회의록 PDF] ${item.file_name}\n${item.description || ''}`.trim();
@@ -403,7 +404,7 @@ export default function MeetingMinutes() {
             <h3 style={{ margin: 0, fontSize: '0.95rem' }}>{detailTitle}</h3>
             <button className="btn btn-sm" onClick={() => setDetailContent(null)}><X size={14} /> 닫기</button>
           </div>
-          <div dangerouslySetInnerHTML={{ __html: detailContent }} style={{ fontSize: '0.85rem', lineHeight: 1.7 }} />
+          <div dangerouslySetInnerHTML={{ __html: sanitizeHtml(detailContent) }} style={{ fontSize: '0.85rem', lineHeight: 1.7 }} />
         </div>
       )}
 

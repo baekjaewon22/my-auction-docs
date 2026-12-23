@@ -134,11 +134,6 @@ export default function JournalCard({ entries, userName, userRole, positionTitle
         const winningFee = calculateWinningFee(winningPrice);
         await api.commissions.create({
           journal_entry_id: entry.id,
-          user_id: entry.user_id,
-          user_name: userName,
-          client_name: d.bidder || d.client || '',
-          case_no: d.caseNo || '',
-          win_price: winningFee ? formatMoney(winningFee) : '',
         });
         // 매출확인 리스트에도 자동 추가
         try {

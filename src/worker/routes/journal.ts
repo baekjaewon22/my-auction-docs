@@ -10,6 +10,7 @@ import { loadSystemHolidayDates } from '../lib/system-holidays';
 import { canViewSuggestedBidPrice, redactSuggestedBidPrice } from '../../shared/auction-schedule';
 import { canDismissDashboardAlertItems } from '../../shared/dashboard-alert-dismiss';
 import { DUPLICATE_INSPECTIONS_QUERY } from '../lib/duplicate-inspections';
+import { shouldHideMasterAccount } from '../../shared/sensitive-user-visibility';
 
 function fmtDate(d: Date): string {
   return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
@@ -135,10 +136,16 @@ journal.get('/', async (c) => {
   const db = c.env.DB;
   const date = c.req.query('date');
   const range = c.req.query('range');
+  const from = c.req.query('from');
+  const to = c.req.query('to');
 
   let query = 'SELECT j.*, u.name as user_name, u.role as user_role, u.login_type as user_login_type FROM journal_entries j LEFT JOIN users u ON j.user_id = u.id';
   const conditions: string[] = [];
   const params: string[] = [];
+
+  if (shouldHideMasterAccount(user)) {
+    conditions.push("(u.role IS NULL OR u.role != 'master')");
+  }
 
   // Permission filter: member는 같은 지사 전체 일지 열람 가능
   if (user.role === 'member') {
@@ -154,11 +161,23 @@ journal.get('/', async (c) => {
     const placeholders = allBranches.map(() => '?').join(',');
     conditions.push(`j.branch IN (${placeholders})`);
     params.push(...allBranches);
+  } else if (['support', 'accountant', 'accountant_asst', 'director'].includes(user.role)) {
+    conditions.push('j.user_id = ?');
+    params.push(user.sub);
   }
 
   if (date) {
     conditions.push('j.target_date = ?');
     params.push(date);
+  } else if (from || to) {
+    if (from) {
+      conditions.push('j.target_date >= ?');
+      params.push(from);
+    }
+    if (to) {
+      conditions.push('j.target_date <= ?');
+      params.push(to);
+    }
   } else if (range === 'today') {
     conditions.push("j.target_date = date('now')");
   } else if (range === 'week') {
@@ -411,18 +430,23 @@ journal.post('/dismiss-alerts-bulk', requireRole('master', 'admin'), async (c) =
   const user = c.get('user');
   const db = c.env.DB;
   const { keys } = await c.req.json<{ keys: { alert_type: string; alert_key: string }[] }>();
-  for (const k of keys) {
-    const id = crypto.randomUUID();
-    await db.prepare('INSERT OR IGNORE INTO dismissed_alerts (id, alert_type, alert_key, dismissed_by) VALUES (?, ?, ?, ?)')
-      .bind(id, k.alert_type, k.alert_key, user.sub).run();
+  const validKeys = (Array.isArray(keys) ? keys : []).slice(0, 500).filter((key) => key?.alert_type && key?.alert_key);
+  if (validKeys.length > 0) {
+    await db.batch(validKeys.map((key) => db.prepare(
+      'INSERT OR IGNORE INTO dismissed_alerts (id, alert_type, alert_key, dismissed_by) VALUES (?, ?, ?, ?)'
+    ).bind(crypto.randomUUID(), key.alert_type, key.alert_key, user.sub)));
   }
-  return c.json({ success: true, count: keys.length });
+  return c.json({ success: true, count: validKeys.length });
 });
 
 // GET /api/journal/dismissed-alerts — 삭제된 알림 목록
 journal.get('/dismissed-alerts', async (c) => {
+  const user = c.get('user');
   const db = c.env.DB;
-  const result = await db.prepare('SELECT alert_key FROM dismissed_alerts').all();
+  const canSeeAll = canDismissDashboardAlertItems(user);
+  const result = canSeeAll
+    ? await db.prepare("SELECT alert_key FROM dismissed_alerts WHERE dismissed_at >= datetime('now', '-2 years') ORDER BY dismissed_at DESC LIMIT 5000").all()
+    : await db.prepare("SELECT alert_key FROM dismissed_alerts WHERE dismissed_by = ? AND dismissed_at >= datetime('now', '-2 years') ORDER BY dismissed_at DESC LIMIT 1000").bind(user.sub).all();
   return c.json({ keys: (result.results || []).map((r: any) => r.alert_key) });
 });
 

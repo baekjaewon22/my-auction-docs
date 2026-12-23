@@ -23,6 +23,7 @@ import {
   canRunSignatureBackfill,
   SIGNATURE_BACKFILL_CANDIDATES_SQL,
 } from '../lib/signature-backfill';
+import { shouldHideMasterAccount } from '../../shared/sensitive-user-visibility';
 
 const signatures = new Hono<AuthEnv>();
 signatures.use('*', authMiddleware);
@@ -196,10 +197,14 @@ signatures.get('/document/:documentId', async (c) => {
   if (!canRead) return c.json({ error: '권한이 없습니다.' }, 403);
 
   const result = await db.prepare(
-    "SELECT s.*, COALESCE(NULLIF(TRIM(u.name), ''), '탈퇴 사용자') as user_name FROM signatures s LEFT JOIN users u ON s.user_id = u.id WHERE s.document_id = ? ORDER BY s.signed_at ASC"
-  ).bind(documentId).all<Signature & { user_name: string }>();
+    "SELECT s.*, COALESCE(NULLIF(TRIM(u.name), ''), '탈퇴 사용자') as user_name, u.role as signer_role FROM signatures s LEFT JOIN users u ON s.user_id = u.id WHERE s.document_id = ? ORDER BY s.signed_at ASC"
+  ).bind(documentId).all<Signature & { user_name: string; signer_role?: string }>();
 
-  return c.json({ signatures: result.results });
+  const signatureRows = (result.results || []).map(({ signer_role, ...signature }) => ({
+    ...signature,
+    user_name: shouldHideMasterAccount(user) && signer_role === 'master' ? '서명자' : signature.user_name,
+  }));
+  return c.json({ signatures: signatureRows });
 });
 
 // POST /api/signatures/backfill - 승인 완료했지만 서명 없는 건에 서명 강제 삽입 (master only)
@@ -216,23 +221,26 @@ signatures.post('/backfill', async (c) => {
     .bind(EXPENSE_RECEIPT_TEMPLATE_ID)
     .all<{ approver_id: string; document_id: string }>();
 
-  let count = 0;
-  for (const row of missing.results) {
-    // 해당 사용자의 저장된 서명 가져오기
-    const userRow = await db.prepare(
-      'SELECT saved_signature FROM users WHERE id = ?'
-    ).bind(row.approver_id).first<{ saved_signature: string }>();
-
-    if (!userRow || !userRow.saved_signature) continue;
-
-    const id = crypto.randomUUID();
-    await db.prepare(
-      "INSERT INTO signatures (id, document_id, user_id, signature_data, ip_address, user_agent) VALUES (?, ?, ?, ?, 'backfill', 'backfill')"
-    ).bind(id, row.document_id, row.approver_id, userRow.saved_signature).run();
-    count++;
+  const candidates = missing.results || [];
+  const approverIds = [...new Set(candidates.map((row) => row.approver_id))];
+  const savedSignatureByUser = new Map<string, string>();
+  if (approverIds.length > 0) {
+    const users = await db.prepare(`
+      SELECT id, saved_signature FROM users
+      WHERE id IN (${approverIds.map(() => '?').join(',')})
+        AND COALESCE(saved_signature, '') != ''
+    `).bind(...approverIds).all<{ id: string; saved_signature: string }>();
+    for (const row of users.results || []) savedSignatureByUser.set(row.id, row.saved_signature);
   }
+  const inserts = candidates.flatMap((row) => {
+    const signature = savedSignatureByUser.get(row.approver_id);
+    return signature ? [db.prepare(
+      "INSERT INTO signatures (id, document_id, user_id, signature_data, ip_address, user_agent) VALUES (?, ?, ?, ?, 'backfill', 'backfill')"
+    ).bind(crypto.randomUUID(), row.document_id, row.approver_id, signature)] : [];
+  });
+  if (inserts.length > 0) await db.batch(inserts);
 
-  return c.json({ success: true, backfilled: count, total_missing: missing.results.length });
+  return c.json({ success: true, backfilled: inserts.length, total_missing: candidates.length });
 });
 
 export default signatures;

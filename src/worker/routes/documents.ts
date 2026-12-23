@@ -11,7 +11,7 @@ import {
 } from '../lib/approval-alerts';
 import { dispatchApprovalAlerts } from '../lib/approval-alerts-dispatcher';
 import { recheckAlertsAfterDocumentChange } from '../lib/journal-alerts';
-import { isHeadOfficeBranch } from '../lib/branchAliases';
+import { isHeadOfficeBranch, sameBranchName } from '../lib/branchAliases';
 import { getAdminVisibleBranches } from '../lib/branch-approval-overrides';
 import { buildOrgApprovalChain } from '../lib/org-approval-chain';
 import {
@@ -33,6 +33,7 @@ import {
   hasExpenseReceiptDraftChanged,
   isExpenseReceiptTemplate,
 } from '../../shared/expense-receipt';
+import { escapeHtml, sanitizeDocumentContent } from '../../shared/html';
 import {
   ExpenseReceiptApprovalError,
   acquireExpenseReceiptMutationClaim,
@@ -161,6 +162,22 @@ const DOCUMENT_APPROVER_ROLES = new Set(['master', 'ceo', 'cc_ref', 'admin', 'di
 const DOCUMENT_REJECT_PROXY_ROLES = new Set(['master', 'ceo', 'cc_ref', 'admin', 'manager', 'accountant']);
 const DOCUMENT_ADMIN_ROLES = new Set(['master', 'ceo', 'cc_ref', 'admin']);
 const EXPENSE_RECEIPT_NON_DRAFT_READ_ROLES = new Set(['ceo', 'accountant', 'accountant_asst']);
+
+async function canMutateDocument(
+  db: D1Database,
+  user: AuthEnv['Variables']['user'],
+  doc: Document,
+): Promise<boolean> {
+  if (doc.author_id === user.sub) return true;
+  if (!(await canReadDocument(db, user, doc))) return false;
+  if (user.role === 'master' || user.role === 'ceo') return true;
+  if (user.role === 'cc_ref') return sameBranchName(user.branch, doc.branch);
+  if (user.role === 'admin') {
+    const visibleBranches = await getAdminVisibleBranches(db, user);
+    return visibleBranches.some((branch) => sameBranchName(branch, doc.branch));
+  }
+  return false;
+}
 
 function isServiceTokenExpenseReceipt(
   user: { auth_type?: string },
@@ -504,16 +521,16 @@ documents.post('/', async (c) => {
 
         // {{변수}} 치환
         const vars: Record<string, string> = {
-          '이름': profile.name,
-          '성명': profile.name,
-          '부서': profile.department,
-          '팀': profile.department,
-          '직급': profile.position_title,
-          '보직': profile.position_title,
-          '지사': profile.branch,
-          '전화번호': profile.phone,
-          '이메일': profile.email,
-          '이름_직급': `${profile.name} ${profile.position_title}`,
+          '이름': escapeHtml(profile.name),
+          '성명': escapeHtml(profile.name),
+          '부서': escapeHtml(profile.department),
+          '팀': escapeHtml(profile.department),
+          '직급': escapeHtml(profile.position_title),
+          '보직': escapeHtml(profile.position_title),
+          '지사': escapeHtml(profile.branch),
+          '전화번호': escapeHtml(profile.phone),
+          '이메일': escapeHtml(profile.email),
+          '이름_직급': escapeHtml(`${profile.name} ${profile.position_title}`),
           '날짜': `${yyyy}-${mm}-${dd}`,
           '년도': String(yyyy),
           '월': String(now.getUTCMonth() + 1),
@@ -528,15 +545,15 @@ documents.post('/', async (c) => {
         // 기존 테이블 구조 호환 (성 명 / 부 서 / 직 급 셀)
         html = html.replace(
           /(<th[^>]*>성\s*명<\/th>\s*<td[^>]*>)(.*?)(<\/td>)/,
-          `$1${profile.name}$3`
+          (_match, opening, _current, closing) => `${opening}${escapeHtml(profile.name)}${closing}`
         );
         html = html.replace(
           /(<th[^>]*>부\s*서<\/th>\s*<td[^>]*>)(.*?)(<\/td>)/,
-          `$1${profile.department}$3`
+          (_match, opening, _current, closing) => `${opening}${escapeHtml(profile.department)}${closing}`
         );
         html = html.replace(
           /(<th[^>]*>직\s*급<\/th>\s*<td[^>]*>)(.*?)(<\/td>)/,
-          `$1${profile.position_title}$3`
+          (_match, opening, _current, closing) => `${opening}${escapeHtml(profile.position_title)}${closing}`
         );
       }
       initialContent = html;
@@ -545,6 +562,7 @@ documents.post('/', async (c) => {
   if (isExpenseReceiptTemplate(template_id)) {
     initialContent = await canonicalizeCompleteExpenseReceiptDraft(db, user.sub, initialContent);
   }
+  initialContent = sanitizeDocumentContent(initialContent);
 
   await db.prepare(
     'INSERT INTO documents (id, title, content, template_id, is_myauction, author_id, team_id, branch, department, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
@@ -590,6 +608,9 @@ documents.put('/:id', async (c) => {
   if (isFreelancerViewer(user) && !isMyAuctionDocument(doc)) {
     return c.json({ error: '마이옥션 문서만 이용할 수 있습니다.' }, 403);
   }
+  if (!isExpenseReceiptTemplate(doc.template_id) && !(await canMutateDocument(db, user, doc))) {
+    return c.json({ error: '관할 지사의 문서만 수정할 수 있습니다.' }, 403);
+  }
   // 승인된 문서는 절대 수정 불가
   if (doc.status === 'approved') return c.json({ error: '승인된 문서는 수정할 수 없습니다.' }, 400);
   // draft/rejected: 본인만 수정 가능 (master 예외)
@@ -601,11 +622,8 @@ documents.put('/:id', async (c) => {
     return c.json({ error: '작성중/반려 문서는 본인만 수정할 수 있습니다.' }, 403);
   }
   // submitted: 관리자 이상만 수정 가능 (본인도 불가)
-  if (
-    doc.status === 'submitted' &&
-    (isFreelancerViewer(user) || !DOCUMENT_ADMIN_ROLES.has(user.role))
-  ) {
-    return c.json({ error: '제출된 문서는 관리자만 수정할 수 있습니다.' }, 403);
+  if (doc.status === 'submitted') {
+    return c.json({ error: '제출된 문서는 직접 수정할 수 없습니다. 반려 후 작성자가 수정해주세요.' }, 409);
   }
 
   const { title, content } = await c.req.json<{ title?: string; content?: string }>();
@@ -613,6 +631,7 @@ documents.put('/:id', async (c) => {
   let nextContent = content || doc.content;
   if (isExpenseReceiptTemplate(doc.template_id)) {
     nextContent = await canonicalizeCompleteExpenseReceiptDraft(db, doc.author_id, nextContent);
+    nextContent = sanitizeDocumentContent(nextContent);
     if (!hasExpenseReceiptDraftChanged(
       { title: doc.title, content: doc.content },
       { title: nextTitle, content: nextContent },
@@ -638,6 +657,7 @@ documents.put('/:id', async (c) => {
     const revision = await getExpenseReceiptDocumentRevision(db, id);
     return c.json({ success: true, author_signature_invalidated: true, expense_receipt_revision: revision });
   }
+  nextContent = sanitizeDocumentContent(nextContent);
   await db.prepare("UPDATE documents SET title = ?, content = ?, updated_at = datetime('now') WHERE id = ?")
     .bind(nextTitle, nextContent, id).run();
   return c.json({ success: true });
@@ -1396,6 +1416,9 @@ documents.delete('/:id', async (c) => {
   }
   if (isFreelancerViewer(user) && !isMyAuctionDocument(doc)) {
     return c.json({ error: '마이옥션 문서만 이용할 수 있습니다.' }, 403);
+  }
+  if (!isExpenseReceiptTemplate(doc.template_id) && !(await canMutateDocument(db, user, doc))) {
+    return c.json({ error: '관할 지사의 문서만 삭제할 수 있습니다.' }, 403);
   }
   // 승인된 문서는 삭제 불가 (master만 예외)
   if (doc.status === 'approved' && (isFreelancerViewer(user) || user.role !== 'master')) {

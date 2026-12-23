@@ -10,6 +10,8 @@ import Select from '../components/Select';
 import { useDepartments } from '../hooks/useDepartments';
 import { findUserOption, groupUserOptions } from '../lib/userSelectOptions';
 import { canAccountantOffboardRole } from '../../shared/user-offboarding-access';
+import { canChangeUserRole } from '../../shared/user-privilege-security';
+import { sameBranchName } from '../lib/branchAliases';
 
 const STORAGE_KEY = 'myauction_org_tree';
 const TIER_KEY = 'myauction_org_tiers';
@@ -152,9 +154,13 @@ export default function OrgChart() {
     targetLabel: string;
   } | null>(null);
 
-  const canEdit = currentUser && ['master', 'ceo', 'admin'].includes(currentUser.role);
+  const canEdit = currentUser && ['master', 'ceo'].includes(currentUser.role);
   const canRemovePerson = (user: User | null | undefined) => !!currentUser && !!user
-    && (canEdit || (currentUser.role === 'accountant' && canAccountantOffboardRole(user.role)));
+    && (currentUser.role === 'accountant'
+      ? canAccountantOffboardRole(user.role)
+      : ['master', 'ceo', 'admin'].includes(currentUser.role)
+        && canChangeUserRole(currentUser.role, user.role)
+        && (currentUser.role !== 'admin' || sameBranchName(currentUser.branch, user.branch)));
 
   const load = useCallback(async () => {
     const uRes = await api.users.list();

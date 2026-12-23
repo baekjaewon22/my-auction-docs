@@ -1,4 +1,5 @@
 import { APP_URL } from '../alimtalk.ts';
+import { ensureDatabaseTask } from './ensure-once.ts';
 
 type ExpenseReceiptSlackEnv = Record<string, unknown> & { DB?: D1Database };
 
@@ -58,7 +59,8 @@ export function renderExpenseReceiptSlackMessage(input: ExpenseReceiptSlackInput
 
 async function ensureSlackLogTable(db?: D1Database): Promise<void> {
   if (!db) return;
-  await db.prepare(`
+  await ensureDatabaseTask(db, 'expense-receipt-slack-log-schema-v1', async () => {
+    await db.prepare(`
     CREATE TABLE IF NOT EXISTS expense_receipt_slack_logs (
       id TEXT PRIMARY KEY,
       document_id TEXT NOT NULL,
@@ -67,11 +69,12 @@ async function ensureSlackLogTable(db?: D1Database): Promise<void> {
       error_message TEXT NOT NULL DEFAULT '',
       created_at TEXT NOT NULL DEFAULT (datetime('now', '+9 hours'))
     )
-  `).run();
-  await db.prepare(`
+    `).run();
+    await db.prepare(`
     CREATE INDEX IF NOT EXISTS idx_expense_receipt_slack_logs_document
     ON expense_receipt_slack_logs(document_id, created_at)
-  `).run();
+    `).run();
+  });
 }
 
 async function writeSlackLog(

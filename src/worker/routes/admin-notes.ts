@@ -520,6 +520,8 @@ function maskNote(note: any, viewerRole: string, viewerDepartment?: string | nul
     delete note.author_name;
     delete note.author_position;
     delete note.author_id;
+    delete note.author_branch;
+    delete note.author_department;
   }
   return note;
 }
@@ -1149,13 +1151,18 @@ adminNotes.get('/resource-library/:fileId/download', async (c) => {
 
   const object = await c.env.ARTICLE_BUCKET.get(row.object_key);
   if (!object) return c.json({ error: 'R2 객체를 찾을 수 없습니다.' }, 404);
+  const storedType = String(row.file_type || object.httpMetadata?.contentType || '').toLowerCase();
+  const contentType = storedType.includes('text/html') || storedType.includes('image/svg')
+    ? 'application/octet-stream'
+    : (storedType || 'application/octet-stream');
 
   return new Response(object.body, {
     headers: {
-      'Content-Type': row.file_type || object.httpMetadata?.contentType || 'application/octet-stream',
+      'Content-Type': contentType,
       'Content-Length': String(object.size),
       'Content-Disposition': attachmentContentDisposition(row.file_name),
       'Cache-Control': 'private, max-age=300',
+      'X-Content-Type-Options': 'nosniff',
     },
   });
 });
@@ -1172,7 +1179,7 @@ async function serveNoticePdfAttachment(c: Context<AuthEnv>, mode: 'view' | 'dow
   const result = await loadNoticePdfForDelivery(
     db,
     c.env.ARTICLE_BUCKET,
-    c.req.param('attachmentId'),
+    c.req.param('attachmentId')!,
     mode,
     (row) => canReadNote(row, user, viewerInfo, role),
   );

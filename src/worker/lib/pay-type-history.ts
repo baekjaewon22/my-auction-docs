@@ -1,3 +1,5 @@
+import { ensureDatabaseTask } from './ensure-once.ts';
+
 export type PayType = 'salary' | 'commission';
 
 export type PayTypeHistorySnapshot = {
@@ -11,7 +13,8 @@ export type PayTypeHistorySnapshot = {
 };
 
 export async function ensurePayTypeHistoryTable(db: D1Database): Promise<void> {
-  await db.prepare(`
+  return ensureDatabaseTask(db, 'pay-type-history-schema-v1', async () => {
+    await db.prepare(`
     CREATE TABLE IF NOT EXISTS user_pay_type_history (
       id TEXT PRIMARY KEY,
       user_id TEXT NOT NULL,
@@ -28,10 +31,11 @@ export async function ensurePayTypeHistoryTable(db: D1Database): Promise<void> {
       UNIQUE(user_id, effective_month, source)
     )
   `).run();
-  await db.prepare(`
+    await db.prepare(`
     CREATE INDEX IF NOT EXISTS idx_user_pay_type_history_user_month
     ON user_pay_type_history(user_id, effective_month)
-  `).run();
+    `).run();
+  });
 }
 
 export function normalizeYearMonth(value: unknown): string {

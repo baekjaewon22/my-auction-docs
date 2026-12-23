@@ -56,7 +56,8 @@ test('업무성과 조회 실패를 빈 목록으로 숨기지 않고 재시도 
 
 test('프리랜서 제한이 걸린 일지 구성원 보조 조회는 업무성과 오류 배너로 올리지 않는다', () => {
   const page = readFileSync(new URL('../src/react-app/pages/Sales.tsx', import.meta.url), 'utf8');
-  assert.match(page, /if \(showUserFilter\) \{\s*try \{\s*const memRes = await api\.journal\.members\(\);[\s\S]*?catch \{[\s\S]*?setMembers\(\[\]\);/);
+  assert.match(page, /showUserFilter \? api\.journal\.members\(\)\.catch\(\(\) => null\) : Promise\.resolve\(null\)/);
+  assert.match(page, /setMembers\(memberRes\?\.members \|\| \[\]\)/);
 });
 
 test('계약건수 랭킹은 프리랜서를 계정 유형으로 제외하지 않는다', () => {

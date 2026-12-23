@@ -6,6 +6,7 @@ import {
   secureTextEqual,
 } from '../lib/automation-job-queue';
 import { AUTOMATION_AGENT_VERSION } from '../../shared/automation-agent-version';
+import { decryptCredential, encryptCredential } from '../lib/credential-encryption';
 
 const agentQueue = new Hono<{ Bindings: Env }>();
 
@@ -87,6 +88,12 @@ agentQueue.post('/jobs/claim', async (c) => {
     return c.json({ job: null });
   }
   const payload = await requestObject.json<any>();
+  const credential = await decryptCredential(String(job.myauction_pw || ''), c.env);
+  if (credential.legacyPlaintext && credential.value) {
+    const encrypted = await encryptCredential(credential.value, c.env);
+    await c.env.DB.prepare("UPDATE users SET myauction_pw = ?, updated_at = datetime('now') WHERE id = ? AND myauction_pw = ?")
+      .bind(encrypted, job.owner_user_id, job.myauction_pw).run();
+  }
   await touchAgent(c.env.DB, { id: agentId, name: body.display_name, version: body.version, status: 'busy', jobId: job.id });
   return c.json({
     job: {
@@ -97,7 +104,7 @@ agentQueue.post('/jobs/claim', async (c) => {
       payload: {
         ...payload,
         myauction_id: String(job.myauction_id || ''),
-        myauction_pw: String(job.myauction_pw || ''),
+        myauction_pw: credential.value,
         author_name: String(job.author_name || ''),
         author_title: String(job.author_title || ''),
         author_phone: String(job.author_phone || ''),

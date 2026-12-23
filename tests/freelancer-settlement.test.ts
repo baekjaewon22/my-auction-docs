@@ -550,7 +550,8 @@ test('구형 명도성과금 마감도 잠긴 과거 급여월에는 새 매출�
   sqlite.close();
 });
 
-test('POST save는 위조한 client net을 서버 산식으로 덮고 lock은 그 음수액만 익월 이월한다', async () => {
+test('POST save는 위조한 client net을 서버 산식으로 덮고 lock은 그 음수액만 익월 이월한다', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-07-31T00:00:00Z') });
   const sqlite = new Database(':memory:');
   sqlite.exec(`
     CREATE TABLE users (

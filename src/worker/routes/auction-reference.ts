@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import { authMiddleware } from '../middleware/auth';
 import type { AuthEnv } from '../types';
+import { ensureDatabaseTask } from '../lib/ensure-once.ts';
 
 const auctionReference = new Hono<AuthEnv>();
 const AUCTION_REFERENCE_MANAGER_IDS = ['2b6b3606-e425-4361-a115-9283cfef842f']; // 정민호 지사장
@@ -8,27 +9,29 @@ const AUCTION_REFERENCE_MANAGER_IDS = ['2b6b3606-e425-4361-a115-9283cfef842f']; 
 auctionReference.use('*', authMiddleware);
 
 async function ensureReferenceTable(db: D1Database) {
-  await db.prepare(`
-    CREATE TABLE IF NOT EXISTS auction_reference_items (
-      id TEXT PRIMARY KEY,
-      type TEXT NOT NULL,
-      category TEXT NOT NULL DEFAULT '',
-      title TEXT NOT NULL,
-      content TEXT NOT NULL,
-      created_by TEXT,
-      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-      updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-    )
-  `).run();
-  await db.prepare(`
-    CREATE INDEX IF NOT EXISTS idx_auction_reference_items_type
-    ON auction_reference_items(type)
-  `).run();
-  const columns = await db.prepare('PRAGMA table_info(auction_reference_items)').all<{ name: string }>();
-  const names = new Set((columns.results || []).map((col) => col.name));
-  if (!names.has('category')) {
-    await db.prepare("ALTER TABLE auction_reference_items ADD COLUMN category TEXT NOT NULL DEFAULT ''").run();
-  }
+  return ensureDatabaseTask(db, 'auction-reference-schema-v1', async () => {
+    await db.prepare(`
+      CREATE TABLE IF NOT EXISTS auction_reference_items (
+        id TEXT PRIMARY KEY,
+        type TEXT NOT NULL,
+        category TEXT NOT NULL DEFAULT '',
+        title TEXT NOT NULL,
+        content TEXT NOT NULL,
+        created_by TEXT,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+      )
+    `).run();
+    await db.prepare(`
+      CREATE INDEX IF NOT EXISTS idx_auction_reference_items_type
+      ON auction_reference_items(type)
+    `).run();
+    const columns = await db.prepare('PRAGMA table_info(auction_reference_items)').all<{ name: string }>();
+    const names = new Set((columns.results || []).map((col) => col.name));
+    if (!names.has('category')) {
+      await db.prepare("ALTER TABLE auction_reference_items ADD COLUMN category TEXT NOT NULL DEFAULT ''").run();
+    }
+  });
 }
 
 function requireReferenceManager(c: any) {

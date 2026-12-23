@@ -1,3 +1,5 @@
+import { ensureDatabaseTask } from './ensure-once.ts';
+
 const KST_NOW_SQL = "datetime('now', '+9 hours')";
 
 export type BidResult = '실패' | '낙찰' | '취소' | '취하/변경';
@@ -22,7 +24,8 @@ export interface BidAnalysisInput {
 }
 
 export async function ensureBidAnalysisTable(db: D1Database): Promise<void> {
-  await db.prepare(`
+  return ensureDatabaseTask(db, 'bid-analysis-schema-v1', async () => {
+    await db.prepare(`
     CREATE TABLE IF NOT EXISTS bid_analysis_entries (
       id TEXT PRIMARY KEY,
       bid_datetime TEXT NOT NULL,
@@ -48,7 +51,7 @@ export async function ensureBidAnalysisTable(db: D1Database): Promise<void> {
       updated_at TEXT DEFAULT (datetime('now', '+9 hours'))
     )
   `).run();
-  const columns = [
+    const columns = [
     "ALTER TABLE bid_analysis_entries ADD COLUMN bid_result TEXT NOT NULL DEFAULT '실패'",
     "ALTER TABLE bid_analysis_entries ADD COLUMN source_type TEXT NOT NULL DEFAULT 'excel'",
     'ALTER TABLE bid_analysis_entries ADD COLUMN source_id TEXT',
@@ -57,18 +60,18 @@ export async function ensureBidAnalysisTable(db: D1Database): Promise<void> {
     "ALTER TABLE bid_analysis_entries ADD COLUMN branch_name TEXT NOT NULL DEFAULT ''",
     'ALTER TABLE bid_analysis_entries ADD COLUMN manual_override INTEGER NOT NULL DEFAULT 0',
   ];
-  for (const sql of columns) {
-    try { await db.prepare(sql).run(); } catch { /* already exists */ }
-  }
-  await db.prepare('CREATE INDEX IF NOT EXISTS idx_bid_analysis_bid_datetime ON bid_analysis_entries(bid_datetime)').run();
-  await db.prepare('CREATE INDEX IF NOT EXISTS idx_bid_analysis_case_number ON bid_analysis_entries(case_number)').run();
-  await db.prepare('CREATE INDEX IF NOT EXISTS idx_bid_analysis_branch ON bid_analysis_entries(branch_name)').run();
-  await db.prepare('CREATE INDEX IF NOT EXISTS idx_bid_analysis_assignee ON bid_analysis_entries(assignee_name)').run();
-  await db.prepare('CREATE INDEX IF NOT EXISTS idx_bid_analysis_assignee_user ON bid_analysis_entries(assignee_user_id)').run();
-  await db.prepare('CREATE INDEX IF NOT EXISTS idx_bid_analysis_upload_batch ON bid_analysis_entries(upload_batch)').run();
-  await db.prepare('CREATE UNIQUE INDEX IF NOT EXISTS idx_bid_analysis_dedupe_key ON bid_analysis_entries(dedupe_key)').run();
-  try {
-    await db.prepare(`
+    for (const sql of columns) {
+      try { await db.prepare(sql).run(); } catch { /* already exists */ }
+    }
+    await db.prepare('CREATE INDEX IF NOT EXISTS idx_bid_analysis_bid_datetime ON bid_analysis_entries(bid_datetime)').run();
+    await db.prepare('CREATE INDEX IF NOT EXISTS idx_bid_analysis_case_number ON bid_analysis_entries(case_number)').run();
+    await db.prepare('CREATE INDEX IF NOT EXISTS idx_bid_analysis_branch ON bid_analysis_entries(branch_name)').run();
+    await db.prepare('CREATE INDEX IF NOT EXISTS idx_bid_analysis_assignee ON bid_analysis_entries(assignee_name)').run();
+    await db.prepare('CREATE INDEX IF NOT EXISTS idx_bid_analysis_assignee_user ON bid_analysis_entries(assignee_user_id)').run();
+    await db.prepare('CREATE INDEX IF NOT EXISTS idx_bid_analysis_upload_batch ON bid_analysis_entries(upload_batch)').run();
+    await db.prepare('CREATE UNIQUE INDEX IF NOT EXISTS idx_bid_analysis_dedupe_key ON bid_analysis_entries(dedupe_key)').run();
+    try {
+      await db.prepare(`
       UPDATE bid_analysis_entries
       SET assignee_user_id = (
         SELECT j.user_id FROM journal_entries j
@@ -85,10 +88,11 @@ export async function ensureBidAnalysisTable(db: D1Database): Promise<void> {
         AND source_type = 'freelancer'
         AND uploaded_by IS NOT NULL
     `).run();
-  } catch {
-    // Legacy/fresh databases may not have every source table yet. New writes
-    // still persist the authoritative user id and later calls retry backfill.
-  }
+    } catch {
+      // Legacy/fresh databases may not have every source table yet. New writes
+      // still persist the authoritative user id and later calls retry backfill.
+    }
+  });
 }
 
 export function normalizeAmount(value: unknown): number | null {

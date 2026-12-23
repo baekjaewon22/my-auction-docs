@@ -7,6 +7,7 @@ import { inspectionProjectionId } from '../../shared/auction-schedule-projection
 import { selectInspectionBidProjections } from './auction-schedule-inspection-projections.ts';
 import type { CalendarAuctionScheduleRow } from './personal-calendar-auction-events.ts';
 import { ensureAuctionScheduleTable } from './auction-schedule-schema.ts';
+import { ensureDatabaseTask } from './ensure-once.ts';
 import {
   acquireAuctionScheduleMutationClaim,
   releaseAuctionScheduleMutationClaim,
@@ -25,7 +26,8 @@ function parseData(value: string): Record<string, unknown> {
 }
 
 export async function ensureAuctionBidResultReminderTable(db: D1Database): Promise<void> {
-  await db.prepare(`
+  await ensureDatabaseTask(db, 'auction-bid-result-reminder-schema-v1', async () => {
+    await db.prepare(`
     CREATE TABLE IF NOT EXISTS auction_bid_result_reminder_runs (
       id TEXT PRIMARY KEY,
       schedule_id TEXT NOT NULL UNIQUE,
@@ -39,8 +41,9 @@ export async function ensureAuctionBidResultReminderTable(db: D1Database): Promi
       updated_at TEXT NOT NULL DEFAULT (datetime('now', '+9 hours')),
       FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
     )
-  `).run();
-  await db.prepare(`CREATE INDEX IF NOT EXISTS idx_auction_bid_result_reminder_target ON auction_bid_result_reminder_runs(target_date, status)`).run();
+    `).run();
+    await db.prepare(`CREATE INDEX IF NOT EXISTS idx_auction_bid_result_reminder_target ON auction_bid_result_reminder_runs(target_date, status)`).run();
+  });
 }
 
 export async function runAuctionBidResultReminders(

@@ -4,6 +4,7 @@ import {
   resolveLawitgoConsultantId,
 } from './lawitgo-consultant-mapping.ts';
 import { winningAuctionKind, type WinningAuctionKind } from '../../shared/winning-auction.ts';
+import { ensureDatabaseTask } from './ensure-once.ts';
 
 const WINNING_CUTOVER_KST = '2026-08-14 00:00:00';
 const DELIVERY_HOURS_UTC = new Set([0, 3, 6, 9]); // 09, 12, 15, 18 KST
@@ -249,7 +250,8 @@ export function lawitgoWinningSlot(date: Date): string {
 }
 
 export async function ensureLawitgoWinningSchema(db: D1Database): Promise<void> {
-  await db.batch([
+  return ensureDatabaseTask(db, 'lawitgo-winning-schema-v1', async () => {
+    await db.batch([
     // The legacy bid source was deployed before the unified schedule. Some
     // databases never received that migration, so keep the optional fallback
     // join harmless by creating an empty compatible table when necessary.
@@ -309,14 +311,15 @@ export async function ensureLawitgoWinningSchema(db: D1Database): Promise<void> 
     )`),
     db.prepare('CREATE INDEX IF NOT EXISTS idx_lawitgo_winning_manual_runs_started ON lawitgo_winning_manual_runs(started_at DESC)'),
   ]);
-  const overrideColumns = await db.prepare('PRAGMA table_info(lawitgo_winning_overrides)').all<{ name: string }>();
-  if (!(overrideColumns.results || []).some(column => column.name === 'auction_kind')) {
-    try {
-      await db.prepare("ALTER TABLE lawitgo_winning_overrides ADD COLUMN auction_kind TEXT NOT NULL DEFAULT 'court'").run();
-    } catch (error) {
-      if (!/duplicate column/i.test(String(error))) throw error;
+    const overrideColumns = await db.prepare('PRAGMA table_info(lawitgo_winning_overrides)').all<{ name: string }>();
+    if (!(overrideColumns.results || []).some(column => column.name === 'auction_kind')) {
+      try {
+        await db.prepare("ALTER TABLE lawitgo_winning_overrides ADD COLUMN auction_kind TEXT NOT NULL DEFAULT 'court'").run();
+      } catch (error) {
+        if (!/duplicate column/i.test(String(error))) throw error;
+      }
     }
-  }
+  });
 }
 
 /**

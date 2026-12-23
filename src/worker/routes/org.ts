@@ -1,13 +1,15 @@
 import { Hono } from 'hono';
 import type { AuthEnv, OrgNode } from '../types';
-import { authMiddleware, requireRole } from '../middleware/auth';
-import { branchAliases, normalizeBranchName } from '../lib/branchAliases';
+import { authMiddleware, requireHumanUser, requireRole } from '../middleware/auth';
+import { branchAliases, normalizeBranchName, sameBranchName } from '../lib/branchAliases';
 import { applyBranchApprovalOverride, ensureBranchApprovalOverridesTable } from '../lib/branch-approval-overrides';
 import { recreateAlertsForDoc } from '../lib/approval-alerts';
 import { dispatchApprovalAlerts } from '../lib/approval-alerts-dispatcher';
 import { EXPENSE_RECEIPT_TEMPLATE_ID } from '../../shared/expense-receipt';
 import { canAccountantOffboardRole } from '../../shared/user-offboarding-access';
 import { removeUserFromOrg } from '../lib/org-user-removal';
+import { shouldHideMasterAccount } from '../../shared/sensitive-user-visibility';
+import { canChangeUserRole } from '../../shared/user-privilege-security';
 
 const org = new Hono<AuthEnv>();
 org.use('*', authMiddleware);
@@ -98,15 +100,23 @@ async function backfillBranchApproverForSubmittedDocs(
 
 // GET /api/org — 전체 조직도 노드 조회
 org.get('/', async (c) => {
+  const viewer = c.get('user');
   const db = c.env.DB;
   const result = await db.prepare(
     'SELECT o.*, u.name as user_name, u.role as user_role, u.position_title FROM org_nodes o LEFT JOIN users u ON o.user_id = u.id ORDER BY o.tier, o.sort_order'
-  ).all();
-  return c.json({ nodes: result.results });
+  ).all<any>();
+  const nodes = (result.results || []).map((node) => shouldHideMasterAccount(viewer) && node.user_role === 'master'
+    ? { ...node, label: '비공개', user_id: null, user_name: null, user_role: null, position_title: null }
+    : node);
+  return c.json({ nodes });
 });
 
 // PUT /api/org/sync — 전체 조직도 동기화 (localStorage → DB 일괄 저장)
-org.put('/sync', requireRole('master', 'ceo', 'admin'), async (c) => {
+org.put('/sync', requireHumanUser(), requireRole('master', 'ceo'), async (c) => {
+  const actor = c.get('user');
+  if (actor.role !== 'master' && actor.role !== 'ceo') {
+    return c.json({ error: '전체 조직도 동기화는 마스터와 대표만 가능합니다.' }, 403);
+  }
   const { nodes } = await c.req.json<{ nodes: { id: string; label: string; user_id?: string; parent_id?: string; tier: number; sort_order: number }[] }>();
   const db = c.env.DB;
 
@@ -171,7 +181,7 @@ org.put('/sync', requireRole('master', 'ceo', 'admin'), async (c) => {
 });
 
 // POST /api/org/node — 단일 노드 추가
-org.post('/node', requireRole('master', 'ceo', 'admin'), async (c) => {
+org.post('/node', requireHumanUser(), requireRole('master', 'ceo'), async (c) => {
   const { id, label, user_id, parent_id, tier, sort_order } = await c.req.json<{
     id: string; label: string; user_id?: string; parent_id?: string; tier: number; sort_order?: number;
   }>();
@@ -185,7 +195,7 @@ org.post('/node', requireRole('master', 'ceo', 'admin'), async (c) => {
 });
 
 // DELETE /api/org/node/:id — 노드 삭제 (하위도 CASCADE)
-org.delete('/node/:id', requireRole('master', 'ceo', 'admin'), async (c) => {
+org.delete('/node/:id', requireHumanUser(), requireRole('master', 'ceo'), async (c) => {
   const id = c.req.param('id');
   const db = c.env.DB;
   await db.prepare('DELETE FROM org_nodes WHERE id = ?').bind(id).run();
@@ -193,18 +203,24 @@ org.delete('/node/:id', requireRole('master', 'ceo', 'admin'), async (c) => {
 });
 
 // DELETE /api/org/user/:userId — 조직 구조는 유지하고 특정 인원만 제거
-org.delete('/user/:userId', requireRole('master', 'ceo', 'admin', 'accountant'), async (c) => {
-  const userId = c.req.param('userId');
+org.delete('/user/:userId', requireHumanUser(), requireRole('master', 'ceo', 'admin', 'accountant'), async (c) => {
+  const userId = c.req.param('userId')!;
   const currentUser = c.get('user');
   const db = c.env.DB;
   if (userId === currentUser.sub) return c.json({ error: '본인은 조직도에서 제거할 수 없습니다.' }, 400);
 
   const target = await db.prepare(
-    'SELECT id, role, position_title FROM users WHERE id = ? AND approved = 1'
-  ).bind(userId).first<{ id: string; role: string; position_title: string }>();
+    'SELECT id, role, branch, position_title FROM users WHERE id = ? AND approved = 1'
+  ).bind(userId).first<{ id: string; role: string; branch: string; position_title: string }>();
   if (!target) return c.json({ error: '사용자를 찾을 수 없습니다.' }, 404);
   if (currentUser.role === 'accountant' && !canAccountantOffboardRole(target.role)) {
     return c.json({ error: '총무담당은 관리자·대표·총무 계정을 조직도에서 제거할 수 없습니다.' }, 403);
+  }
+  if (currentUser.role !== 'accountant' && !canChangeUserRole(currentUser.role, target.role)) {
+    return c.json({ error: '본인과 같거나 상위 직급은 조직도에서 제거할 수 없습니다.' }, 403);
+  }
+  if (currentUser.role === 'admin' && !sameBranchName(currentUser.branch, target.branch)) {
+    return c.json({ error: '본인 지사의 사용자만 조직도에서 제거할 수 있습니다.' }, 403);
   }
 
   const removed = await removeUserFromOrg(db, userId, target.position_title || '');
@@ -213,6 +229,7 @@ org.delete('/user/:userId', requireRole('master', 'ceo', 'admin', 'accountant'),
 
 // GET /api/org/chain/:userId — 특정 유저의 결재선 계산
 org.get('/branch-approvers', async (c) => {
+  const viewer = c.get('user');
   const db = c.env.DB;
   await ensureBranchApprovalOverridesTable(db);
   const result = await db.prepare(`
@@ -220,11 +237,12 @@ org.get('/branch-approvers', async (c) => {
     FROM branch_approval_overrides bao
     JOIN users u ON u.id = bao.approver_id
     ORDER BY bao.branch
-  `).all();
-  return c.json({ overrides: result.results || [] });
+  `).all<any>();
+  const overrides = (result.results || []).filter((row) => !shouldHideMasterAccount(viewer) || row.approver_role !== 'master');
+  return c.json({ overrides });
 });
 
-org.put('/branch-approvers', requireRole('master', 'ceo'), async (c) => {
+org.put('/branch-approvers', requireHumanUser(), requireRole('master', 'ceo'), async (c) => {
   const user = c.get('user');
   const db = c.env.DB;
   await ensureBranchApprovalOverridesTable(db);
@@ -366,15 +384,19 @@ org.get('/chain/:userId', async (c) => {
 
 // GET /api/org/cc — CC 목록 조회
 org.get('/cc', async (c) => {
+  const viewer = c.get('user');
   const db = c.env.DB;
   const result = await db.prepare(
-    'SELECT ac.*, u.name as cc_user_name, u.email as cc_user_email FROM approval_cc ac JOIN users u ON ac.cc_user_id = u.id ORDER BY ac.created_at'
-  ).all();
-  return c.json({ ccList: result.results });
+    'SELECT ac.*, u.name as cc_user_name, u.email as cc_user_email, u.role as cc_user_role FROM approval_cc ac JOIN users u ON ac.cc_user_id = u.id ORDER BY ac.created_at'
+  ).all<any>();
+  const ccList = (result.results || [])
+    .filter((row) => !shouldHideMasterAccount(viewer) || row.cc_user_role !== 'master')
+    .map(({ cc_user_role: _role, ...row }) => row);
+  return c.json({ ccList });
 });
 
 // POST /api/org/cc — CC 추가
-org.post('/cc', requireRole('master', 'ceo'), async (c) => {
+org.post('/cc', requireHumanUser(), requireRole('master', 'ceo'), async (c) => {
   const user = c.get('user');
   const { cc_user_id } = await c.req.json<{ cc_user_id: string }>();
   const db = c.env.DB;
@@ -392,7 +414,7 @@ org.post('/cc', requireRole('master', 'ceo'), async (c) => {
 });
 
 // DELETE /api/org/cc/:id — CC 삭제
-org.delete('/cc/:id', requireRole('master', 'ceo'), async (c) => {
+org.delete('/cc/:id', requireHumanUser(), requireRole('master', 'ceo'), async (c) => {
   const id = c.req.param('id');
   const db = c.env.DB;
   await db.prepare('DELETE FROM approval_cc WHERE id = ?').bind(id).run();

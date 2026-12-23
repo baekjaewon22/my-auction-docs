@@ -46,11 +46,13 @@ test('백엔드·사용자관리·조직도 화면의 총무 권한이 함께 �
   const userPage = readFileSync(new URL('../src/react-app/pages/UserManagement.tsx', import.meta.url), 'utf8');
   const orgPage = readFileSync(new URL('../src/react-app/pages/OrgChart.tsx', import.meta.url), 'utf8');
 
-  assert.match(usersRoute, /users\.delete\('\/:id', requireRole\('master', 'ceo', 'admin', 'accountant'\)/);
-  assert.match(orgRoute, /org\.delete\('\/user\/:userId', requireRole\('master', 'ceo', 'admin', 'accountant'\)/);
+  assert.match(usersRoute, /users\.delete\('\/:id', requireHumanUser\(\), requireRole\('master', 'ceo', 'admin', 'accountant'\)/);
+  assert.match(orgRoute, /org\.delete\('\/user\/:userId', requireHumanUser\(\), requireRole\('master', 'ceo', 'admin', 'accountant'\)/);
   assert.match(userPage, /const canArchiveUsers = isAdminPlus \|\| currentUser\?\.role === 'accountant'/);
   assert.match(userPage, /퇴사 처리<\/button>/);
   assert.match(orgPage, /title="조직도에서 인원 제거"/);
   assert.match(orgPage, /currentUser\.role === 'accountant'/);
+  assert.match(orgPage, /canChangeUserRole\(currentUser\.role, user\.role\)/);
+  assert.match(orgPage, /currentUser\.role !== 'admin' \|\| sameBranchName\(currentUser\.branch, user\.branch\)/);
   assert.match(orgPage, /u\.role !== 'resigned' && !usedIds\.includes\(u\.id\)/);
 });

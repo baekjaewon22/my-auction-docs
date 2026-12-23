@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import type { AuthEnv, User } from '../types';
-import { authMiddleware, requireRole, hashPassword } from '../middleware/auth';
+import { authMiddleware, requireHumanUser, requireRole, hashPassword, verifyPassword } from '../middleware/auth';
 import { sendAlimtalkByTemplate } from '../alimtalk';
 import { isHeadOfficeBranch, normalizeBranchName, sameBranchName } from '../lib/branchAliases';
 import { currentKstMonth, ensurePayTypeHistoryTable, normalizeYearMonth, previousMonth } from '../lib/pay-type-history';
@@ -19,9 +19,21 @@ import { reinitUserLeave } from './leave';
 import { requiresEmployeeLogin } from '../../shared/employment-access';
 import { canAccountantOffboardRole } from '../../shared/user-offboarding-access';
 import { removeUserFromOrg } from '../lib/org-user-removal';
+import { canChangeUserRole, userProfileEditDenial, userRoleLevel } from '../../shared/user-privilege-security';
+import { shouldHideMasterAccount } from '../../shared/sensitive-user-visibility';
+import { encryptCredential } from '../lib/credential-encryption';
+import { ensureUserProfileSchema } from '../lib/user-profile-schema';
 
 const users = new Hono<AuthEnv>();
 users.use('*', authMiddleware);
+
+async function revokeServiceTokensForUser(db: D1Database, userId: string): Promise<void> {
+  await db.prepare(`
+    UPDATE service_tokens
+    SET revoked_at = COALESCE(revoked_at, datetime('now')), updated_at = datetime('now')
+    WHERE created_by = ? AND revoked_at IS NULL
+  `).bind(userId).run();
+}
 
 type EmploymentConversionUser = {
   id: string;
@@ -68,23 +80,6 @@ function conversionUserResponse(
   };
 }
 
-async function ensureUsersResignedAtColumn(db: D1Database): Promise<void> {
-  const columns = await db.prepare('PRAGMA table_info(users)').all<{ name: string }>();
-  const names = new Set((columns.results || []).map((c) => c.name));
-  if (!names.has('resigned_at')) {
-    await db.prepare('ALTER TABLE users ADD COLUMN resigned_at TEXT').run();
-  }
-  if (!names.has('myauction_id')) {
-    await db.prepare("ALTER TABLE users ADD COLUMN myauction_id TEXT NOT NULL DEFAULT ''").run();
-  }
-  if (!names.has('myauction_pw')) {
-    await db.prepare("ALTER TABLE users ADD COLUMN myauction_pw TEXT NOT NULL DEFAULT ''").run();
-  }
-  if (!names.has('report_permission')) {
-    await db.prepare("ALTER TABLE users ADD COLUMN report_permission TEXT NOT NULL DEFAULT 'basic'").run();
-  }
-}
-
 // GET /api/users
 users.get('/', requireRole('master', 'ceo', 'admin', 'accountant', 'accountant_asst', 'manager'), async (c) => {
   const user = c.get('user');
@@ -92,7 +87,7 @@ users.get('/', requireRole('master', 'ceo', 'admin', 'accountant', 'accountant_a
     return c.json({ error: '프리랜서 계정은 직원 사용자관리를 조회할 수 없습니다.' }, 403);
   }
   const db = c.env.DB;
-  await ensureUsersResignedAtColumn(db);
+  await ensureUserProfileSchema(db);
 
   let query = `
     SELECT id, email, name, phone, role, team_id, branch, department, position_title,
@@ -103,6 +98,10 @@ users.get('/', requireRole('master', 'ceo', 'admin', 'accountant', 'accountant_a
     FROM users WHERE approved = 1
   `;
   const params: string[] = [];
+
+  if (shouldHideMasterAccount(user)) {
+    query += " AND role != 'master'";
+  }
 
   if (user.role === 'accountant' || user.role === 'accountant_asst') {
     // 총무: 전체 열람 가능 (회계 관리 목적)
@@ -143,14 +142,18 @@ users.get('/pending', requireRole('master', 'ceo', 'admin', 'accountant'), async
 });
 
 // POST /api/users/:id/approve - 가입 승인 (admin+ 및 총무)
-users.post('/:id/approve', requireRole('master', 'ceo', 'admin', 'accountant'), async (c) => {
-  const id = c.req.param('id');
+users.post('/:id/approve', requireHumanUser(), requireRole('master', 'ceo', 'admin', 'accountant'), async (c) => {
+  const id = c.req.param('id')!;
+  const actor = c.get('user');
   const { department } = await c.req.json<{ department?: string }>();
   const db = c.env.DB;
 
   const existing = await db.prepare('SELECT * FROM users WHERE id = ?').bind(id).first<User>();
   if (!existing) return c.json({ error: '사용자를 찾을 수 없습니다.' }, 404);
   if (existing.approved) return c.json({ error: '이미 승인된 사용자입니다.' }, 400);
+  if (actor.role === 'admin' && !isHeadOfficeBranch(actor.branch) && !sameBranchName(actor.branch, existing.branch)) {
+    return c.json({ error: '본인 지사의 가입 요청만 승인할 수 있습니다.' }, 403);
+  }
 
   await db.prepare(
     "UPDATE users SET approved = 1, department = ?, updated_at = datetime('now') WHERE id = ?"
@@ -169,21 +172,28 @@ users.post('/:id/approve', requireRole('master', 'ceo', 'admin', 'accountant'), 
 });
 
 // POST /api/users/:id/reject - 가입 거절 (admin+ 및 총무)
-users.post('/:id/reject', requireRole('master', 'ceo', 'admin', 'accountant'), async (c) => {
-  const id = c.req.param('id');
+users.post('/:id/reject', requireHumanUser(), requireRole('master', 'ceo', 'admin', 'accountant'), async (c) => {
+  const id = c.req.param('id')!;
+  const actor = c.get('user');
   const db = c.env.DB;
+
+  const existing = await db.prepare('SELECT id, branch, approved FROM users WHERE id = ?').bind(id).first<Pick<User, 'id' | 'branch' | 'approved'>>();
+  if (!existing || existing.approved) return c.json({ error: '가입 대기 사용자를 찾을 수 없습니다.' }, 404);
+  if (actor.role === 'admin' && !isHeadOfficeBranch(actor.branch) && !sameBranchName(actor.branch, existing.branch)) {
+    return c.json({ error: '본인 지사의 가입 요청만 거절할 수 있습니다.' }, 403);
+  }
 
   await db.prepare('DELETE FROM users WHERE id = ? AND approved = 0').bind(id).run();
   return c.json({ success: true });
 });
 
 // PUT /api/users/:id/role - 역할/지사/팀 변경
-users.put('/:id/role', requireRole('master', 'ceo', 'admin', 'accountant'), async (c) => {
-  const id = c.req.param('id');
+users.put('/:id/role', requireHumanUser(), requireRole('master', 'ceo', 'admin', 'accountant'), async (c) => {
+  const id = c.req.param('id')!;
   const currentUser = c.get('user');
   const { role, branch, department, resigned_at } = await c.req.json<{ role?: string; branch?: string; department?: string; resigned_at?: string }>();
   const db = c.env.DB;
-  await ensureUsersResignedAtColumn(db);
+  await ensureUserProfileSchema(db);
 
   if (role && !['master', 'ceo', 'cc_ref', 'admin', 'director', 'accountant', 'accountant_asst', 'manager', 'member', 'support', 'resigned'].includes(role)) {
     return c.json({ error: '유효하지 않은 역할입니다.' }, 400);
@@ -191,6 +201,10 @@ users.put('/:id/role', requireRole('master', 'ceo', 'admin', 'accountant'), asyn
 
   const existing = await db.prepare('SELECT * FROM users WHERE id = ?').bind(id).first<User>();
   if (!existing) return c.json({ error: '사용자를 찾을 수 없습니다.' }, 404);
+
+  if (!canChangeUserRole(currentUser.role, existing.role)) {
+    return c.json({ error: '본인과 같거나 상위 등급은 변경할 수 없습니다.' }, 403);
+  }
 
   // 관리자는 본인 지사 사용자만 수정 가능
   if (currentUser.role === 'admin' && !sameBranchName(existing.branch, currentUser.branch)) {
@@ -208,13 +222,8 @@ users.put('/:id/role', requireRole('master', 'ceo', 'admin', 'accountant'), asyn
     return c.json({ error: '일반 로그인 필수 직책·부서는 프리랜서 계정에 지정할 수 없습니다. 먼저 정규직(일반 로그인)으로 전환해 주세요.' }, 400);
   }
   if (currentUser.role === 'accountant') {
-    const canSetResigned = newRole === 'resigned' && !['master', 'ceo', 'cc_ref', 'admin', 'accountant', 'accountant_asst'].includes(existing.role);
-    const canEditResignedDate = existing.role === 'resigned' && newRole === 'resigned';
-    if (!canSetResigned && !canEditResignedDate) {
-      return c.json({ error: '총무담당은 퇴사 처리와 퇴사일 수정만 가능합니다.' }, 403);
-    }
-    if (branch !== undefined || department !== undefined) {
-      return c.json({ error: '총무담당은 지사/팀을 변경할 수 없습니다.' }, 403);
+    if (userRoleLevel(newRole) <= userRoleLevel(currentUser.role)) {
+      return c.json({ error: '총무담당은 본인보다 낮은 직급으로만 변경할 수 있습니다.' }, 403);
     }
   }
   const nextResignedAt = newRole === 'resigned'
@@ -245,6 +254,10 @@ users.put('/:id/role', requireRole('master', 'ceo', 'admin', 'accountant'), asyn
     "UPDATE users SET role = ?, branch = ?, department = ?, resigned_at = ?, updated_at = datetime('now') WHERE id = ?"
   ).bind(newRole, branch !== undefined ? normalizeBranchName(branch) : existing.branch, nextDepartment, nextResignedAt, id).run();
 
+  if (newRole !== existing.role && userRoleLevel(newRole) > userRoleLevel(existing.role)) {
+    await revokeServiceTokensForUser(db, id);
+  }
+
   if (newRole === 'resigned' && existing.role !== 'resigned') {
     await removeUserFromOrg(db, id, existing.position_title || '');
   }
@@ -257,7 +270,7 @@ users.put('/:id/role', requireRole('master', 'ceo', 'admin', 'accountant'), asyn
 // 대표: 관리자 이하 삭제 가능
 // 마스터: 전부 삭제 가능 (본인 제외)
 users.get('/:id/freelancer-conversion-impact', requireRole('master', 'ceo', 'accountant'), async (c) => {
-  const id = c.req.param('id');
+  const id = c.req.param('id')!;
   const db = c.env.DB;
   const target = await db.prepare(
     'SELECT id, name, role, department, position_title, login_type FROM users WHERE id = ? AND approved = 1'
@@ -281,8 +294,8 @@ users.get('/:id/freelancer-conversion-impact', requireRole('master', 'ceo', 'acc
 });
 
 // PUT /api/users/:id/convert-to-employee - freelancer login/accounting conversion
-users.put('/:id/convert-to-employee', requireRole('master', 'ceo', 'accountant'), async (c) => {
-  const id = c.req.param('id');
+users.put('/:id/convert-to-employee', requireHumanUser(), requireRole('master', 'ceo', 'accountant'), async (c) => {
+  const id = c.req.param('id')!;
   const currentUser = c.get('user');
   const db = c.env.DB;
   const { salary, grade, position_allowance, effective_month } = await c.req.json<{
@@ -487,8 +500,8 @@ users.put('/:id/convert-to-employee', requireRole('master', 'ceo', 'accountant')
 });
 
 // PUT /api/users/:id/convert-to-freelancer - employee login/accounting conversion
-users.put('/:id/convert-to-freelancer', requireRole('master', 'ceo', 'accountant'), async (c) => {
-  const id = c.req.param('id');
+users.put('/:id/convert-to-freelancer', requireHumanUser(), requireRole('master', 'ceo', 'accountant'), async (c) => {
+  const id = c.req.param('id')!;
   const currentUser = c.get('user');
   const db = c.env.DB;
   const {
@@ -958,8 +971,8 @@ users.put('/:id/convert-to-freelancer', requireRole('master', 'ceo', 'accountant
 // Approved accounts are never physically deleted. Past schedules, journals,
 // payroll snapshots and sales all retain the same user_id, so "delete" means
 // deactivating the login and archiving the person as resigned.
-users.delete('/:id', requireRole('master', 'ceo', 'admin', 'accountant'), async (c) => {
-  const id = c.req.param('id');
+users.delete('/:id', requireHumanUser(), requireRole('master', 'ceo', 'admin', 'accountant'), async (c) => {
+  const id = c.req.param('id')!;
   const currentUser = c.get('user');
   const db = c.env.DB;
 
@@ -977,15 +990,14 @@ users.delete('/:id', requireRole('master', 'ceo', 'admin', 'accountant'), async 
     return c.json({ error: '총무담당은 관리자·대표·총무 계정을 퇴사 처리할 수 없습니다.' }, 403);
   }
 
-  const hierarchy: Record<string, number> = { master: 1, ceo: 2, admin: 3, accountant: 3, accountant_asst: 4, manager: 4, member: 5 };
-  const myLevel = hierarchy[currentUser.role] || 99;
-  const targetLevel = hierarchy[target.role] || 99;
+  const myLevel = userRoleLevel(currentUser.role);
+  const targetLevel = userRoleLevel(target.role);
 
   if (targetLevel <= myLevel) {
     return c.json({ error: '본인과 같거나 상위 등급은 삭제할 수 없습니다.' }, 403);
   }
 
-  await ensureUsersResignedAtColumn(db);
+  await ensureUserProfileSchema(db);
   await db.prepare(`
     UPDATE users
     SET role = 'resigned',
@@ -995,14 +1007,16 @@ users.delete('/:id', requireRole('master', 'ceo', 'admin', 'accountant'), async 
     WHERE id = ?
   `).bind(id).run();
 
+  await revokeServiceTokensForUser(db, id);
+
   const removedOrgNodes = await removeUserFromOrg(db, id, target.position_title || '');
 
   return c.json({ success: true, archived: true, removed_org_nodes: removedOrgNodes });
 });
 
 // PUT /api/users/:id - 프로필 수정 (본인: phone/branch/dept/password, 상위: 모든 필드)
-users.put('/:id', async (c) => {
-  const id = c.req.param('id');
+users.put('/:id', requireHumanUser(), async (c) => {
+  const id = c.req.param('id')!;
   const currentUser = c.get('user');
   const db = c.env.DB;
 
@@ -1010,15 +1024,16 @@ users.put('/:id', async (c) => {
     return c.json({ error: '권한이 없습니다.' }, 403);
   }
 
-  await ensureUsersResignedAtColumn(db);
+  await ensureUserProfileSchema(db);
 
-  const { name, phone, branch, department, position_title, password, api_key, myauction_id, myauction_pw, report_permission } = await c.req.json<{
+  const { name, phone, branch, department, position_title, password, current_password, api_key, myauction_id, myauction_pw, report_permission } = await c.req.json<{
     name?: string;
     phone?: string;
     branch?: string;
     department?: string;
     position_title?: string;
     password?: string;
+    current_password?: string;
     api_key?: string;
     myauction_id?: string;
     myauction_pw?: string;
@@ -1027,16 +1042,33 @@ users.put('/:id', async (c) => {
   const existing = await db.prepare('SELECT * FROM users WHERE id = ?').bind(id).first<User>();
   if (!existing) return c.json({ error: '사용자를 찾을 수 없습니다.' }, 404);
 
+  const editingSelf = currentUser.sub === id;
+  const profileDenial = userProfileEditDenial({
+    actorId: currentUser.sub,
+    actorRole: currentUser.role,
+    targetId: id,
+    targetRole: existing.role,
+    sameBranch: sameBranchName(existing.branch, currentUser.branch),
+    changesPassword: password !== undefined,
+    changesApiKey: api_key !== undefined,
+  });
+  if (profileDenial) return c.json({ error: '이 계정 정보를 수정할 권한이 없습니다.' }, 403);
+  if (editingSelf && password) {
+    if (!current_password || !(await verifyPassword(current_password, existing.password_hash))) {
+      return c.json({ error: '현재 비밀번호가 올바르지 않습니다.' }, 400);
+    }
+  }
+
   // admin의 지사/부서/보직 변경은 대표(ceo/master)만 가능
   if (currentUser.role === 'accountant' && currentUser.sub !== id) {
-    if (name !== undefined || phone !== undefined || branch !== undefined || department !== undefined || password !== undefined || api_key !== undefined || myauction_id !== undefined || myauction_pw !== undefined || report_permission !== undefined) {
-      return c.json({ error: '총무담당은 보직만 변경할 수 있습니다.' }, 403);
+    if (name !== undefined || phone !== undefined || api_key !== undefined || myauction_id !== undefined || myauction_pw !== undefined || report_permission !== undefined) {
+      return c.json({ error: '총무담당은 하위 직급의 지사·부서·보직·비밀번호만 변경할 수 있습니다.' }, 403);
     }
-    if (position_title === undefined) {
-      return c.json({ error: '변경할 보직을 입력해주세요.' }, 400);
+    if (branch === undefined && department === undefined && position_title === undefined && password === undefined) {
+      return c.json({ error: '변경할 지사·부서·보직 또는 비밀번호를 입력해주세요.' }, 400);
     }
-    if (['master', 'ceo', 'cc_ref', 'admin', 'accountant', 'accountant_asst'].includes(existing.role)) {
-      return c.json({ error: '총무담당은 관리자/총무 계정의 보직을 변경할 수 없습니다.' }, 403);
+    if (userRoleLevel(existing.role) <= userRoleLevel(currentUser.role)) {
+      return c.json({ error: '총무담당은 본인보다 낮은 직급의 계정만 변경할 수 있습니다.' }, 403);
     }
   }
 
@@ -1074,7 +1106,9 @@ users.put('/:id', async (c) => {
   const nextName = name !== undefined ? String(name || '').trim() : existing.name;
   if (!nextName) return c.json({ error: '이름을 입력하세요.' }, 400);
   const nextMyauctionId = myauction_id !== undefined ? String(myauction_id || '').trim() : String((existing as any).myauction_id || '');
-  const nextMyauctionPw = myauction_pw !== undefined ? String(myauction_pw || '') : String((existing as any).myauction_pw || '');
+  const nextMyauctionPw = myauction_pw !== undefined
+    ? await encryptCredential(String(myauction_pw || ''), c.env)
+    : String((existing as any).myauction_pw || '');
   const nextReportPermission = report_permission !== undefined ? report_permission : String((existing as any).report_permission || 'basic');
   const nextDepartment = department ?? existing.department;
   const nextPositionTitle = position_title ?? existing.position_title;
@@ -1100,7 +1134,7 @@ users.put('/:id', async (c) => {
     nextDepartment,
     nextPositionTitle,
     newHash,
-    api_key ?? (existing as any).api_key ?? '',
+    '',
     nextMyauctionId,
     nextMyauctionPw,
     nextReportPermission,
@@ -1139,6 +1173,10 @@ users.delete('/:id/signature', async (c) => {
 // GET /api/users/:id/alimtalk-settings — 알림톡 수신 설정 조회
 users.get('/:id/alimtalk-settings', async (c) => {
   const id = c.req.param('id');
+  const currentUser = c.get('user');
+  if (currentUser.sub !== id && !['master', 'ceo', 'cc_ref', 'admin'].includes(currentUser.role)) {
+    return c.json({ error: '권한이 없습니다.' }, 403);
+  }
   const db = c.env.DB;
   const row = await db.prepare('SELECT alimtalk_branches FROM users WHERE id = ?').bind(id).first<{ alimtalk_branches: string }>();
   return c.json({ branches: row?.alimtalk_branches || '' });

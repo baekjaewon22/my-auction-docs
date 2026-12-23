@@ -30,6 +30,9 @@ function d1(db: Database.Database): D1Database {
         run: async () => ({ meta: { changes: statement.run().changes } }),
       } as unknown as D1PreparedStatement;
     },
+    batch: async (statements: D1PreparedStatement[]) => Promise.all(
+      statements.map((statement) => statement.run()),
+    ),
   } as unknown as D1Database;
 }
 
@@ -52,7 +55,7 @@ test('legacy hashes remain valid only so a successful login can upgrade them', a
   assert.equal(passwordNeedsRehash(LEGACY_HASH), true);
 });
 
-test('legacy user login upgrades to the Workers-compatible PBKDF2 limit', async () => {
+test('legacy fixed-salt password users must reset their password before login', async () => {
   const db = new Database(':memory:');
   db.exec(`
     CREATE TABLE teams (
@@ -88,11 +91,11 @@ test('legacy user login upgrades to the Workers-compatible PBKDF2 limit', async 
     }),
   }, env);
 
-  assert.equal(response.status, 200);
+  assert.equal(response.status, 403);
+  assert.equal((await response.json() as { code: string }).code, 'password_reset_required');
   const stored = db.prepare('SELECT password_hash FROM users WHERE id = ?')
     .get('user-1') as { password_hash: string };
-  assert.match(stored.password_hash, /^pbkdf2-sha256\$100000\$/);
-  assert.equal(await verifyPassword('legacy-pass', stored.password_hash), true);
+  assert.equal(stored.password_hash, LEGACY_HASH);
   db.close();
 });
 
@@ -115,6 +118,46 @@ test('password security migration creates durable one-time challenges and sessio
   const challengeColumns = db.prepare('PRAGMA table_info(password_reset_challenges)').all() as Array<{ name: string }>;
   assert.ok(challengeColumns.some((column) => column.name === 'reset_token_hash'));
   assert.ok(challengeColumns.some((column) => column.name === 'consumed_at'));
+  const rateLimitColumns = db.prepare('PRAGMA table_info(auth_login_rate_limits)').all() as Array<{ name: string }>;
+  assert.ok(rateLimitColumns.some((column) => column.name === 'failure_count'));
+  assert.ok(rateLimitColumns.some((column) => column.name === 'locked_until'));
+  db.close();
+});
+
+test('login blocks the account after five failures without locking a shared office IP', async () => {
+  const db = new Database(':memory:');
+  db.exec(`
+    CREATE TABLE teams (id TEXT PRIMARY KEY, name TEXT NOT NULL);
+    CREATE TABLE users (
+      id TEXT PRIMARY KEY, email TEXT NOT NULL, password_hash TEXT NOT NULL,
+      name TEXT NOT NULL, phone TEXT NOT NULL, role TEXT NOT NULL,
+      team_id TEXT, branch TEXT NOT NULL, department TEXT NOT NULL,
+      position_title TEXT, login_type TEXT, approved INTEGER NOT NULL,
+      auth_version INTEGER NOT NULL DEFAULT 0, updated_at TEXT
+    );
+  `);
+  const passwordHash = await hashPassword('correct-password');
+  db.prepare(`
+    INSERT INTO users
+      (id, email, password_hash, name, phone, role, branch, department, login_type, approved)
+    VALUES ('user-1', 'rate@example.com', ?, '테스트', '01000000000',
+      'member', '서울', '컨설팅', 'employee', 1)
+  `).run(passwordHash);
+
+  const env = { DB: d1(db), JWT_SIGNING_SECRET: 'test-signing-secret-that-is-at-least-32-characters' } as Env;
+  const app = new Hono().route('/api/auth', auth);
+  const attempt = () => app.request('/api/auth/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '203.0.113.10' },
+    body: JSON.stringify({ email: 'rate@example.com', password: 'wrong-password' }),
+  }, env);
+
+  for (let index = 0; index < 4; index += 1) assert.equal((await attempt()).status, 401);
+  const locked = await attempt();
+  assert.equal(locked.status, 429);
+  assert.ok(Number(locked.headers.get('Retry-After')) > 0);
+  assert.equal((await attempt()).status, 429);
+  assert.equal(db.prepare('SELECT COUNT(*) FROM auth_login_rate_limits WHERE locked_until > ?').pluck().get(Date.now()), 1);
   db.close();
 });
 

@@ -156,19 +156,15 @@ alimtalk.post('/test', requireRole('master', 'ceo'), async (c) => {
   const template = ALIMTALK_TEMPLATES[template_key as keyof typeof ALIMTALK_TEMPLATES];
   if (!template) return c.json({ error: '존재하지 않는 템플릿입니다.' }, 400);
 
-  try {
-    const result = await sendAlimtalkByTemplate(
-      c.env as unknown as Record<string, unknown>,
-      template_key as keyof typeof ALIMTALK_TEMPLATES,
-      variables,
-      [phone],
-      { db: c.env.DB, relatedType: 'test', relatedId: crypto.randomUUID(), force: true },
-    );
+  const result = await sendAlimtalkByTemplate(
+    c.env as unknown as Record<string, unknown>,
+    template_key as keyof typeof ALIMTALK_TEMPLATES,
+    variables,
+    [phone],
+    { db: c.env.DB, relatedType: 'test', relatedId: crypto.randomUUID(), force: true },
+  );
 
-    return c.json({ success: true, result, configured: !!result });
-  } catch (err: any) {
-    return c.json({ error: err.message }, 500);
-  }
+  return c.json({ success: true, result, configured: !!result });
 });
 
 // POST /api/alimtalk/resend-failed — 도착실패한 '승인대기' 알림톡 즉시 재발송

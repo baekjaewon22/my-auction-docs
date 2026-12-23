@@ -1,78 +1,11 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
-import BusinessCard from './pages/BusinessCard';
 import { useAuthStore } from './store';
 import { api } from './api';
 import Layout from './components/Layout';
 import Login from './pages/Login';
 import Dashboard from './pages/Dashboard';
-import DocumentList from './pages/DocumentList';
-import DocumentEdit from './pages/DocumentEdit';
-import TemplateList from './pages/TemplateList';
-import TemplateEdit from './pages/TemplateEdit';
-import ReviewList from './pages/ReviewList';
-import TeamList from './pages/TeamList';
-import UserManagement from './pages/UserManagement';
-import PhoneDirectory from './pages/PhoneDirectory';
-import Profile from './pages/Profile';
-import PersonalCalendar from './pages/PersonalCalendar';
-import AuctionStoryAnomalies from './pages/AuctionStoryAnomalies';
-import Journal from './pages/Journal';
-import ArchivePage from './pages/Archive';
-import ExpenseReceiptApplication from './pages/ExpenseReceiptApplication';
-import ExpenseReceiptArchive from './pages/ExpenseReceiptArchive';
-import ExpenseReceiptApprovalManage from './pages/ExpenseReceiptApprovalManage';
-import Statistics from './pages/Statistics';
-import MyStatistics from './pages/MyStatistics';
-import Cases from './pages/Cases';
-import OrgChart from './pages/OrgChart';
-import MeetingMinutes from './pages/MeetingMinutes';
-import LawitgoProgress from './pages/LawitgoProgress';
-import LawitgoSettlementLedger from './pages/LawitgoSettlementLedger';
-import LawitgoWinningAdmin from './pages/LawitgoWinningAdmin';
-// import Commissions from './pages/Commissions'; // 매출확인으로 통합됨
-import Accounting from './pages/Accounting';
-import Sales from './pages/Sales';
-import MissingDocuments from './pages/MissingDocuments';
-import Payroll from './pages/Payroll';
-import LeavePage from './pages/Leave';
-import PropertyReport from './pages/PropertyReport';
-import FinanceAnalytics from './pages/FinanceAnalytics';
-import ManagementSupport from './pages/ManagementSupport';
-import HolidaySettings from './pages/HolidaySettings';
-import {
-  AccountingAuditReport,
-  AccountingBankUpload,
-  AccountingCheckCardReport,
-  AccountingCheckCardUpload,
-  AccountingClassificationEngine,
-  AccountingExpenseLedgerReport,
-  AccountingForecastReport,
-  AccountingLaborCostReport,
-  AccountingProfitLossReport,
-  AccountingReportsHub,
-  AccountingSalesLedgerReport,
-  AccountingSessionHome,
-  AccountingSessionRules,
-  AccountingSessionTwo,
-  AccountingTaxReport,
-} from './pages/AccountingSessionOne';
-import AlimtalkLogs from './pages/AlimtalkLogs';
-import AdminNotes from './pages/AdminNotes';
-import RoomReservation from './pages/RoomReservation';
-import ContractTracker from './pages/ContractTracker';
-import LinkReview from './pages/LinkReview';
-import Print from './pages/Print';
-import UnifiedBidHistory from './pages/UnifiedBidHistory';
-import AuctionSchedule from './pages/AuctionSchedule';
-import AuctionBidResultGate from './components/AuctionBidResultGate';
-import BriefingMaterials from './pages/BriefingMaterials';
-import RightsAnalysisGuarantee from './pages/RightsAnalysisGuarantee';
-import AutomationDiagnosticsAdmin from './pages/AutomationDiagnosticsAdmin';
-import VideoProductionRequests from './pages/VideoProductionRequests';
-import MarketingBriefings from './pages/MarketingBriefings';
 import { canViewMarketingBriefings } from '../shared/marketing-briefing-access';
-import ExternalMentions from './pages/ExternalMentions';
 import { canViewExternalMentions } from '../shared/external-mentions';
 import { X } from 'lucide-react';
 import { canUseBusinessAutomation } from '../shared/automation-access';
@@ -85,7 +18,78 @@ import {
 } from '../shared/briefing-material-access';
 import { canManageVideoProduction } from '../shared/video-production';
 import { canViewMyStatistics } from '../shared/my-statistics-access';
-import DeveloperSettings from './pages/DeveloperSettings';
+
+const lazyPage = <T extends Record<string, unknown>, K extends keyof T>(
+  loader: () => Promise<T>,
+  exportName: K,
+) => lazy(async () => ({ default: (await loader())[exportName] as React.ComponentType<any> }));
+
+const BusinessCard = lazy(() => import('./pages/BusinessCard'));
+const DocumentList = lazy(() => import('./pages/DocumentList'));
+const DocumentEdit = lazy(() => import('./pages/DocumentEdit'));
+const TemplateList = lazy(() => import('./pages/TemplateList'));
+const TemplateEdit = lazy(() => import('./pages/TemplateEdit'));
+const ReviewList = lazy(() => import('./pages/ReviewList'));
+const TeamList = lazy(() => import('./pages/TeamList'));
+const UserManagement = lazy(() => import('./pages/UserManagement'));
+const PhoneDirectory = lazy(() => import('./pages/PhoneDirectory'));
+const Profile = lazy(() => import('./pages/Profile'));
+const PersonalCalendar = lazy(() => import('./pages/PersonalCalendar'));
+const AuctionStoryAnomalies = lazy(() => import('./pages/AuctionStoryAnomalies'));
+const Journal = lazy(() => import('./pages/Journal'));
+const ArchivePage = lazy(() => import('./pages/Archive'));
+const ExpenseReceiptApplication = lazy(() => import('./pages/ExpenseReceiptApplication'));
+const ExpenseReceiptArchive = lazy(() => import('./pages/ExpenseReceiptArchive'));
+const ExpenseReceiptApprovalManage = lazy(() => import('./pages/ExpenseReceiptApprovalManage'));
+const Statistics = lazy(() => import('./pages/Statistics'));
+const MyStatistics = lazy(() => import('./pages/MyStatistics'));
+const Cases = lazy(() => import('./pages/Cases'));
+const OrgChart = lazy(() => import('./pages/OrgChart'));
+const MeetingMinutes = lazy(() => import('./pages/MeetingMinutes'));
+const LawitgoProgress = lazy(() => import('./pages/LawitgoProgress'));
+const LawitgoSettlementLedger = lazy(() => import('./pages/LawitgoSettlementLedger'));
+const LawitgoWinningAdmin = lazy(() => import('./pages/LawitgoWinningAdmin'));
+const Accounting = lazy(() => import('./pages/Accounting'));
+const Sales = lazy(() => import('./pages/Sales'));
+const MissingDocuments = lazy(() => import('./pages/MissingDocuments'));
+const Payroll = lazy(() => import('./pages/Payroll'));
+const LeavePage = lazy(() => import('./pages/Leave'));
+const PropertyReport = lazy(() => import('./pages/PropertyReport'));
+const FinanceAnalytics = lazy(() => import('./pages/FinanceAnalytics'));
+const ManagementSupport = lazy(() => import('./pages/ManagementSupport'));
+const HolidaySettings = lazy(() => import('./pages/HolidaySettings'));
+const accountingSessionLoader = () => import('./pages/AccountingSessionOne');
+const AccountingAuditReport = lazyPage(accountingSessionLoader, 'AccountingAuditReport');
+const AccountingBankUpload = lazyPage(accountingSessionLoader, 'AccountingBankUpload');
+const AccountingCheckCardReport = lazyPage(accountingSessionLoader, 'AccountingCheckCardReport');
+const AccountingCheckCardUpload = lazyPage(accountingSessionLoader, 'AccountingCheckCardUpload');
+const AccountingClassificationEngine = lazyPage(accountingSessionLoader, 'AccountingClassificationEngine');
+const AccountingExpenseLedgerReport = lazyPage(accountingSessionLoader, 'AccountingExpenseLedgerReport');
+const AccountingForecastReport = lazyPage(accountingSessionLoader, 'AccountingForecastReport');
+const AccountingLaborCostReport = lazyPage(accountingSessionLoader, 'AccountingLaborCostReport');
+const AccountingProfitLossReport = lazyPage(accountingSessionLoader, 'AccountingProfitLossReport');
+const AccountingReportsHub = lazyPage(accountingSessionLoader, 'AccountingReportsHub');
+const AccountingSalesLedgerReport = lazyPage(accountingSessionLoader, 'AccountingSalesLedgerReport');
+const AccountingSessionHome = lazyPage(accountingSessionLoader, 'AccountingSessionHome');
+const AccountingSessionRules = lazyPage(accountingSessionLoader, 'AccountingSessionRules');
+const AccountingSessionTwo = lazyPage(accountingSessionLoader, 'AccountingSessionTwo');
+const AccountingTaxReport = lazyPage(accountingSessionLoader, 'AccountingTaxReport');
+const AlimtalkLogs = lazy(() => import('./pages/AlimtalkLogs'));
+const AdminNotes = lazy(() => import('./pages/AdminNotes'));
+const RoomReservation = lazy(() => import('./pages/RoomReservation'));
+const ContractTracker = lazy(() => import('./pages/ContractTracker'));
+const LinkReview = lazy(() => import('./pages/LinkReview'));
+const Print = lazy(() => import('./pages/Print'));
+const UnifiedBidHistory = lazy(() => import('./pages/UnifiedBidHistory'));
+const AuctionSchedule = lazy(() => import('./pages/AuctionSchedule'));
+const AuctionBidResultGate = lazy(() => import('./components/AuctionBidResultGate'));
+const BriefingMaterials = lazy(() => import('./pages/BriefingMaterials'));
+const RightsAnalysisGuarantee = lazy(() => import('./pages/RightsAnalysisGuarantee'));
+const AutomationDiagnosticsAdmin = lazy(() => import('./pages/AutomationDiagnosticsAdmin'));
+const VideoProductionRequests = lazy(() => import('./pages/VideoProductionRequests'));
+const MarketingBriefings = lazy(() => import('./pages/MarketingBriefings'));
+const ExternalMentions = lazy(() => import('./pages/ExternalMentions'));
+const DeveloperSettings = lazy(() => import('./pages/DeveloperSettings'));
 
 // 컨설턴트 계약관리 열람 가능: master/ceo/accountant/accountant_asst + 정민호 예외
 const CONTRACT_TRACKER_EXTRA_IDS = ['2b6b3606-e425-4361-a115-9283cfef842f'];
@@ -583,8 +587,9 @@ export default function App() {
   return (
     <BrowserRouter>
       <AnnouncementPopupGate />
-      <AuctionBidResultGate />
-      <Routes>
+      <Suspense fallback={<div className="page-loading">로딩중...</div>}>
+        <AuctionBidResultGate />
+        <Routes>
         <Route path="/login" element={<Login />} />
         {/* 인쇄 전용 (서버 Puppeteer가 접근) — 인증 불필요, printToken으로 데이터 조회 */}
         <Route path="/print/:docId" element={<Print />} />
@@ -1011,7 +1016,8 @@ export default function App() {
           />
         </Route>
         <Route path="*" element={<Navigate to="/dashboard" replace />} />
-      </Routes>
+        </Routes>
+      </Suspense>
     </BrowserRouter>
   );
 }

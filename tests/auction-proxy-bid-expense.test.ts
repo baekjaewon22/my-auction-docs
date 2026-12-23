@@ -15,7 +15,7 @@ test('지출 레코드는 매출(수입) 레코드가 아니다', () => {
 
 test('경매스케줄 대리입찰 비용은 확정 지출로 등록되고 업무성과·대시보드·엑셀에서 빠진다', () => {
   const route = read('../src/worker/routes/auction-schedule.ts');
-  const proxy = route.match(/function auctionProxySaleStatements[\s\S]*?\n}\n/)?.[0] || '';
+  const proxy = route.match(/function auctionProxySaleStatements[\s\S]*?\r?\n}\r?\n/)?.[0] || '';
   assert.match(proxy, /'confirmed', datetime\('now', '\+9 hours'\), \?, 'expense'/);
   assert.doesNotMatch(proxy, /'income'/);
 

@@ -9,6 +9,7 @@ import { classifyPayrollSavesFromMonth } from '../../shared/payroll-effective-mo
 import { SALES_EVALUATION_EMPLOYEE_FILTER, SALES_EVALUATION_EXCLUDED_USER_ID } from '../lib/sales-evaluation-eligibility';
 import { calculateVideoProductionNet, calculateVideoProductionWithholding } from '../../shared/video-production.ts';
 import { ensureVideoProductionRequestTable } from '../lib/video-production-requests';
+import { ensureDatabaseTask } from '../lib/ensure-once';
 
 const accounting = new Hono<AuthEnv>();
 accounting.use('*', authMiddleware);
@@ -508,7 +509,8 @@ async function videoProductionLaborRowsForAccounting(db: D1Database, month: stri
 }
 
 async function ensureAccountingRuleTables(db: D1Database): Promise<void> {
-  await db.prepare(`
+  return ensureDatabaseTask(db, 'accounting-rule-tables-v1', async () => {
+    await db.prepare(`
     CREATE TABLE IF NOT EXISTS accounting_card_rules (
       id TEXT PRIMARY KEY,
       card_last4 TEXT NOT NULL,
@@ -522,7 +524,7 @@ async function ensureAccountingRuleTables(db: D1Database): Promise<void> {
       UNIQUE(card_last4)
     )
   `).run();
-  await db.prepare(`
+    await db.prepare(`
     CREATE TABLE IF NOT EXISTS accounting_merchant_keyword_rules (
       id TEXT PRIMARY KEY,
       keyword TEXT NOT NULL,
@@ -535,7 +537,8 @@ async function ensureAccountingRuleTables(db: D1Database): Promise<void> {
       updated_at TEXT NOT NULL DEFAULT (datetime('now', '+9 hours')),
       UNIQUE(keyword)
     )
-  `).run();
+    `).run();
+  });
 }
 
 accounting.get('/session2/reports', requireRole(...ACCOUNTING_ROLES), async (c) => {
@@ -1458,14 +1461,15 @@ accounting.post('/session2/commit', requireRole(...ACCOUNTING_ROLES), async (c) 
 });
 
 async function ensureAccountingSession2Tables(db: D1Database): Promise<void> {
-  await db.prepare(`
+  return ensureDatabaseTask(db, 'accounting-session2-tables-v1', async () => {
+    await db.prepare(`
     CREATE TABLE IF NOT EXISTS accounting_session_drafts (
       user_id TEXT PRIMARY KEY,
       session_json TEXT NOT NULL DEFAULT '{}',
       updated_at TEXT NOT NULL DEFAULT (datetime('now', '+9 hours'))
     )
   `).run();
-  await db.prepare(`
+    await db.prepare(`
     CREATE TABLE IF NOT EXISTS accounting_import_batches (
       id TEXT PRIMARY KEY,
       source_type TEXT NOT NULL,
@@ -1481,7 +1485,7 @@ async function ensureAccountingSession2Tables(db: D1Database): Promise<void> {
       UNIQUE(source_type, file_hash)
     )
   `).run();
-  await db.prepare(`
+    await db.prepare(`
     CREATE TABLE IF NOT EXISTS accounting_source_rows (
       id TEXT PRIMARY KEY,
       batch_id TEXT NOT NULL,
@@ -1500,7 +1504,7 @@ async function ensureAccountingSession2Tables(db: D1Database): Promise<void> {
       UNIQUE(source_type, source_key)
     )
   `).run();
-  await db.prepare(`
+    await db.prepare(`
     CREATE TABLE IF NOT EXISTS accounting_reconciliation_items (
       id TEXT PRIMARY KEY,
       source_row_id TEXT NOT NULL,
@@ -1522,7 +1526,7 @@ async function ensureAccountingSession2Tables(db: D1Database): Promise<void> {
       UNIQUE(source_row_id)
     )
   `).run();
-  await db.prepare(`
+    await db.prepare(`
     CREATE TABLE IF NOT EXISTS accounting_ledger_entries (
       id TEXT PRIMARY KEY,
       reconciliation_id TEXT NOT NULL,
@@ -1543,7 +1547,7 @@ async function ensureAccountingSession2Tables(db: D1Database): Promise<void> {
       UNIQUE(source_row_id, ledger_type)
     )
   `).run();
-  await db.prepare(`
+    await db.prepare(`
     CREATE TABLE IF NOT EXISTS accounting_report_exports (
       id TEXT PRIMARY KEY,
       report_type TEXT NOT NULL,
@@ -1557,7 +1561,7 @@ async function ensureAccountingSession2Tables(db: D1Database): Promise<void> {
       notes TEXT NOT NULL DEFAULT ''
     )
   `).run();
-  await db.prepare(`
+    await db.prepare(`
     CREATE TABLE IF NOT EXISTS accounting_forecast_adjustments (
       id TEXT PRIMARY KEY,
       period_month TEXT NOT NULL,
@@ -1567,11 +1571,13 @@ async function ensureAccountingSession2Tables(db: D1Database): Promise<void> {
       updated_at TEXT NOT NULL DEFAULT (datetime('now', '+9 hours')),
       UNIQUE(period_month, branch)
     )
-  `).run();
+    `).run();
+  });
 }
 
 async function ensureBankStagingColumns(db: D1Database): Promise<void> {
-  await db.prepare(`
+  return ensureDatabaseTask(db, 'accounting-bank-staging-columns-v1', async () => {
+    await db.prepare(`
     CREATE TABLE IF NOT EXISTS bank_staging (
       id TEXT PRIMARY KEY,
       depositor TEXT NOT NULL,
@@ -1589,27 +1595,30 @@ async function ensureBankStagingColumns(db: D1Database): Promise<void> {
       raw_json TEXT DEFAULT ''
     )
   `).run();
-  const statements = [
+    const statements = [
     "ALTER TABLE bank_staging ADD COLUMN direction TEXT DEFAULT 'income'",
     "ALTER TABLE bank_staging ADD COLUMN counterparty TEXT DEFAULT ''",
     "ALTER TABLE bank_staging ADD COLUMN category TEXT DEFAULT 'unmatched'",
     "ALTER TABLE bank_staging ADD COLUMN raw_json TEXT DEFAULT ''",
   ];
-  for (const sql of statements) {
-    try { await db.prepare(sql).run(); } catch { /* column already exists */ }
-  }
+    for (const sql of statements) {
+      try { await db.prepare(sql).run(); } catch { /* column already exists */ }
+    }
+  });
 }
 
 async function ensureCardSettlementColumns(db: D1Database): Promise<void> {
-  const statements = [
+  return ensureDatabaseTask(db, 'accounting-card-settlement-columns-v1', async () => {
+    const statements = [
     "ALTER TABLE sales_records ADD COLUMN card_settlement_amount INTEGER NOT NULL DEFAULT 0",
     "ALTER TABLE sales_records ADD COLUMN card_fee_amount INTEGER NOT NULL DEFAULT 0",
     "ALTER TABLE sales_records ADD COLUMN card_settlement_staging_id TEXT NOT NULL DEFAULT ''",
     "ALTER TABLE sales_records ADD COLUMN card_settlement_note TEXT NOT NULL DEFAULT ''",
   ];
-  for (const sql of statements) {
-    try { await db.prepare(sql).run(); } catch { /* column already exists */ }
-  }
+    for (const sql of statements) {
+      try { await db.prepare(sql).run(); } catch { /* column already exists */ }
+    }
+  });
 }
 
 function normalizeBankText(value: unknown): string {
@@ -1958,7 +1967,7 @@ accounting.delete('/rules/check-card/keyword/:id', requireRole(...ACCOUNTING_ROL
 
 // GET /api/accounting/:userId - 특정 직원 회계 정보
 accounting.get('/:userId', requireRole(...ACCOUNTING_ROLES), async (c) => {
-  const userId = c.req.param('userId');
+  const userId = c.req.param('userId')!;
   const db = c.env.DB;
   const viewer = c.get('user');
   if (!(await canAccessUserAccounting(db, viewer, userId))) {
@@ -1992,7 +2001,7 @@ accounting.get('/:userId', requireRole(...ACCOUNTING_ROLES), async (c) => {
 
 // PUT /api/accounting/:userId - 직원 회계 정보 생성/수정 (급여, 직급)
 accounting.put('/:userId', requireRole(...ACCOUNTING_ROLES), async (c) => {
-  const userId = c.req.param('userId');
+  const userId = c.req.param('userId')!;
   const viewer = c.get('user');
   if (!(await canAccessUserAccounting(c.env.DB, viewer, userId))) {
     return c.json({ error: '해당 직원의 회계 정보 수정 권한이 없습니다.' }, 403);
@@ -2147,7 +2156,7 @@ accounting.put('/:userId', requireRole(...ACCOUNTING_ROLES), async (c) => {
 
 // PUT /api/accounting/:userId/grade - 직급 강등 (관리자급 이상만)
 accounting.put('/:userId/grade', requireRole(...ACCOUNTING_ROLES), async (c) => {
-  const userId = c.req.param('userId');
+  const userId = c.req.param('userId')!;
   const { grade } = await c.req.json<{ grade: string }>();
   const db = c.env.DB;
   const viewer = c.get('user');
@@ -2197,7 +2206,7 @@ accounting.put('/:userId/grade', requireRole(...ACCOUNTING_ROLES), async (c) => 
 
 // GET /api/accounting/evaluations/:userId - 특정 직원의 매출 평가 이력
 accounting.get('/evaluations/:userId', requireRole(...ACCOUNTING_ROLES), async (c) => {
-  const userId = c.req.param('userId');
+  const userId = c.req.param('userId')!;
   const db = c.env.DB;
   const viewer = c.get('user');
   if (!(await canAccessUserAccounting(db, viewer, userId))) {

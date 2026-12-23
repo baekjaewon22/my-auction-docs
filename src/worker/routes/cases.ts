@@ -10,6 +10,8 @@ import { authMiddleware, requireRole } from '../middleware/auth';
 import { ensurePayTypeHistoryTable, payTypeAtMonthSql } from '../lib/pay-type-history';
 import { isHeadOfficeBranch, normalizeBranchName, sameBranchName } from '../lib/branchAliases';
 import { ensureLawitgoNewSettlementTable } from '../lib/lawitgo-new-settlement';
+import { secureTextEqual } from '../lib/automation-job-queue';
+import { ensureDatabaseTask } from '../lib/ensure-once';
 
 const cases = new Hono<AuthEnv>();
 
@@ -52,7 +54,8 @@ export function isCaseAllowanceExcludedName(name: unknown): boolean {
 }
 
 async function ensureCaseHiddenTable(db: D1Database): Promise<void> {
-  await db.prepare(`
+  return ensureDatabaseTask(db, 'case-hidden-table-v1', async () => {
+    await db.prepare(`
     CREATE TABLE IF NOT EXISTS case_hidden (
       external_id TEXT PRIMARY KEY,
       case_id TEXT,
@@ -61,7 +64,8 @@ async function ensureCaseHiddenTable(db: D1Database): Promise<void> {
       hidden_at TEXT DEFAULT (datetime('now'))
     )
   `).run();
-  await db.prepare('CREATE INDEX IF NOT EXISTS idx_case_hidden_case_id ON case_hidden(case_id)').run();
+    await db.prepare('CREATE INDEX IF NOT EXISTS idx_case_hidden_case_id ON case_hidden(case_id)').run();
+  });
 }
 
 // ───── 성과금 등급 (총 조정금액 기준 단계 산정, 구간별 X) ─────
@@ -159,7 +163,8 @@ function labelOfPeriod(period: string): string {
 // - 그 외 GET          : JWT (내부 조회)
 cases.use('*', async (c, next) => {
   const path = c.req.path;
-  const isExternal = c.req.method === 'POST' || path.endsWith('/consultants');
+  const isExternal = (c.req.method === 'POST' && (path === '/api/cases' || path === '/'))
+    || (c.req.method === 'GET' && path.endsWith('/consultants'));
 
   if (isExternal) {
     const apiKey = c.req.header('X-API-Key');
@@ -167,7 +172,7 @@ cases.use('*', async (c, next) => {
     if (!expected) {
       return c.json({ ok: false, error: 'MY_DOCS_API_KEY not configured' }, 500);
     }
-    if (apiKey !== expected) {
+    if (!(await secureTextEqual(String(expected), String(apiKey || '')))) {
       return c.json({ ok: false, error: 'Unauthorized' }, 401);
     }
     return next();

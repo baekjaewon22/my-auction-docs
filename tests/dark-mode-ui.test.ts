@@ -5,13 +5,15 @@ import test from 'node:test';
 test('layout provides a persisted dark-mode toggle on desktop and mobile', () => {
   const layout = readFileSync('src/react-app/components/Layout.tsx', 'utf8');
   const html = readFileSync('index.html', 'utf8');
+  const themeInit = readFileSync('public/theme-init.js', 'utf8');
 
   assert.match(layout, /localStorage\.getItem\('theme'\)/);
   assert.match(layout, /document\.documentElement\.dataset\.theme = theme/);
   assert.match(layout, /className="btn-footer theme-toggle-btn"/);
   assert.match(layout, /className="mobile-theme-btn"/);
   assert.match(layout, /aria-pressed=\{theme === 'dark'\}/);
-  assert.match(html, /document\.documentElement\.dataset\.theme = theme/);
+  assert.match(html, /<script src="\/theme-init\.js"><\/script>/);
+  assert.match(themeInit, /document\.documentElement\.dataset\.theme = theme/);
 });
 
 test('dark theme defines global variables and common surface overrides', () => {

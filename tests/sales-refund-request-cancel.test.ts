@@ -90,17 +90,17 @@ test('회수 완료된 환불은 금액 변경과 원본 매출 삭제를 서버
   const route = readFileSync(new URL('../src/worker/routes/sales.ts', import.meta.url), 'utf8');
   const partialStart = route.indexOf("sales.post('/:id/partial-refund'");
   const partialEnd = route.indexOf("sales.put('/:id/contract-check'");
-  const deleteStart = route.indexOf("sales.delete('/:id'");
-  const deleteEnd = route.indexOf("sales.put('/:id/phone'");
+  const deleteStart = route.indexOf('async function deleteSalesRecord');
+  const deleteEnd = route.indexOf('// POST /api/sales/bulk-delete');
   assert.ok(partialStart >= 0 && partialEnd > partialStart);
   assert.ok(deleteStart >= 0 && deleteEnd > deleteStart);
   const partialRoute = route.slice(partialStart, partialEnd);
-  const deleteRoute = route.slice(deleteStart, deleteEnd);
+  const deleteHelper = route.slice(deleteStart, deleteEnd);
   assert.match(partialRoute, /refund_recovery_resolutions/);
   assert.match(partialRoute, /NOT EXISTS/);
-  assert.match(deleteRoute, /refund_recovery_resolutions/);
-  assert.match(deleteRoute, /deletionStatements/);
-  assert.match(deleteRoute, /NOT EXISTS/);
+  assert.match(deleteHelper, /refund_recovery_resolutions/);
+  assert.match(deleteHelper, /deletionStatements/);
+  assert.match(deleteHelper, /NOT EXISTS/);
 });
 
 test('확정된 과거 급여월에는 새 매출 인식일을 원자적으로 유입시키지 않는다', () => {

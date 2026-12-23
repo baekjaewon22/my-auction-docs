@@ -23,6 +23,7 @@ export const DUPLICATE_INSPECTIONS_QUERY = `
     LEFT JOIN users u ON j.user_id = u.id
     WHERE j.activity_type = '임장'
       AND j.activity_subtype != ''
+      AND j.target_date >= date('now', '-30 days')
       AND COALESCE(json_extract(j.data, '$.companion'), 0) != 1
   )
   SELECT case_no,
@@ -38,6 +39,5 @@ export const DUPLICATE_INSPECTIONS_QUERY = `
   FROM normalized_inspections
   GROUP BY case_no, court, item_no
   HAVING COUNT(DISTINCT assignee_key) > 1
-     AND MIN(target_date) >= date('now', '-30 days')
   ORDER BY MAX(target_date) DESC
 `;

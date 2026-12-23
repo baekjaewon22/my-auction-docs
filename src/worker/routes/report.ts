@@ -4,6 +4,8 @@ import type { AuthEnv } from '../types';
 import { canUseBusinessAutomation } from '../../shared/automation-access';
 import { AUTOMATION_AGENT_VERSION } from '../../shared/automation-agent-version';
 import { ensureAutomationJobQueueSchema } from '../lib/automation-job-queue';
+import { ensureDatabaseTask } from '../lib/ensure-once';
+import { ensureUserProfileSchema } from '../lib/user-profile-schema';
 
 const report = new Hono<AuthEnv>();
 const AGENT_INSTALLER_KEYS = [
@@ -26,22 +28,9 @@ report.get('/agent-version', (c) => {
 
 report.use('*', authMiddleware);
 
-async function ensureReportColumns(db: D1Database) {
-  const columns = await db.prepare('PRAGMA table_info(users)').all<{ name: string }>();
-  const names = new Set((columns.results || []).map((col) => col.name));
-  if (!names.has('myauction_id')) {
-    await db.prepare("ALTER TABLE users ADD COLUMN myauction_id TEXT NOT NULL DEFAULT ''").run();
-  }
-  if (!names.has('myauction_pw')) {
-    await db.prepare("ALTER TABLE users ADD COLUMN myauction_pw TEXT NOT NULL DEFAULT ''").run();
-  }
-  if (!names.has('report_permission')) {
-    await db.prepare("ALTER TABLE users ADD COLUMN report_permission TEXT NOT NULL DEFAULT 'basic'").run();
-  }
-}
-
 async function ensureAutomationDiagnosticTable(db: D1Database) {
-  await db.prepare(`
+  return ensureDatabaseTask(db, 'automation-diagnostic-table-v1', async () => {
+    await db.prepare(`
     CREATE TABLE IF NOT EXISTS automation_generation_logs (
       id TEXT PRIMARY KEY,
       user_id TEXT NOT NULL,
@@ -60,13 +49,14 @@ async function ensureAutomationDiagnosticTable(db: D1Database) {
       UNIQUE(user_id, task_id)
     )
   `).run();
-  await db.prepare('CREATE INDEX IF NOT EXISTS idx_automation_logs_user_created ON automation_generation_logs(user_id, created_at DESC)').run();
-  await db.prepare('CREATE INDEX IF NOT EXISTS idx_automation_logs_review_created ON automation_generation_logs(review_status, created_at DESC)').run();
+    await db.prepare('CREATE INDEX IF NOT EXISTS idx_automation_logs_user_created ON automation_generation_logs(user_id, created_at DESC)').run();
+    await db.prepare('CREATE INDEX IF NOT EXISTS idx_automation_logs_review_created ON automation_generation_logs(review_status, created_at DESC)').run();
+  });
 }
 
 async function currentReportUser(c: any) {
   const authUser = c.get('user');
-  await ensureReportColumns(c.env.DB);
+  await ensureUserProfileSchema(c.env.DB);
   const user = await c.env.DB.prepare(`
     SELECT id, name, phone, role, position_title, myauction_id, myauction_pw,
       COALESCE(report_permission, 'basic') AS report_permission
@@ -346,17 +336,29 @@ report.get('/download-history', async (c) => {
   await ensureAutomationJobQueueSchema(c.env.DB);
   const jobs = await c.env.DB.prepare(`SELECT * FROM automation_jobs WHERE owner_user_id = ? AND status = 'completed'
     ORDER BY completed_at DESC LIMIT 20`).bind(authUser.sub).all<any>();
-  const items = [];
-  for (const job of jobs.results || []) {
-    const artifacts = await c.env.DB.prepare('SELECT id, format, file_name FROM automation_job_artifacts WHERE job_id = ? ORDER BY format')
-      .bind(job.id).all<any>();
-    const rows = artifacts.results || [];
+  const completedJobs = jobs.results || [];
+  const artifactsByJob = new Map<string, any[]>();
+  if (completedJobs.length > 0) {
+    const artifacts = await c.env.DB.prepare(`
+      SELECT job_id, id, format, file_name
+      FROM automation_job_artifacts
+      WHERE job_id IN (${completedJobs.map(() => '?').join(',')})
+      ORDER BY job_id, format
+    `).bind(...completedJobs.map((job) => job.id)).all<any>();
+    for (const artifact of artifacts.results || []) {
+      const rows = artifactsByJob.get(artifact.job_id) || [];
+      rows.push(artifact);
+      artifactsByJob.set(artifact.job_id, rows);
+    }
+  }
+  const items = completedJobs.map((job) => {
+    const rows = artifactsByJob.get(job.id) || [];
     let diagnostics: unknown[] = [];
     try { diagnostics = JSON.parse(job.diagnostics_json || '[]'); } catch { diagnostics = []; }
-    items.push({ id: job.id, task_id: job.id, output_type: job.output_type, title: rows[0]?.file_name || '자동화 결과',
+    return { id: job.id, task_id: job.id, output_type: job.output_type, title: rows[0]?.file_name || '자동화 결과',
       file_name: rows[0]?.file_name || '', created_at: job.completed_at, message: job.status_message,
-      diagnostics, exists: rows.length > 0, formats: rows.map((row: any) => row.format) });
-  }
+      diagnostics, exists: rows.length > 0, formats: rows.map((row: any) => row.format) };
+  });
   return c.json({ items, limit: 20 });
 });
 

@@ -108,11 +108,11 @@ export default function Journal() {
 
   const load = () => {
     setLoading(true);
-    let params: { date?: string; range?: string } = {};
+    let params: { date?: string; range?: string; from?: string; to?: string } = {};
     if (tab === 'today') params = { date: today };
     else if (tab === 'tomorrow') params = { date: tomorrow };
     else if (tab === 'calendar') params = { date: selectedDateStr };
-    else params = { range: 'all' };
+    else params = { from: `${Number(today.slice(0, 4)) - 1}-${today.slice(5)}`, to: today };
 
     Promise.all([api.journal.list(params), api.journal.members()])
       .then(([entryRes, memberRes]) => {
@@ -122,7 +122,7 @@ export default function Journal() {
       .finally(() => setLoading(false));
   };
 
-  useEffect(() => { load(); }, [tab, selectedDateStr, holidayDates]);
+  useEffect(() => { load(); }, [tab, selectedDateStr]);
 
   useEffect(() => {
     setHistorySelectedMemberId(null);

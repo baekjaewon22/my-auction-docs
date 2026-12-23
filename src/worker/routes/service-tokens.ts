@@ -1,20 +1,12 @@
 import { Hono } from 'hono';
 import type { AuthEnv } from '../types';
-import { authMiddleware, requireRole } from '../middleware/auth';
+import { authMiddleware, requireHumanMaster } from '../middleware/auth';
 
 type ServiceTokenScope = 'read' | 'write' | 'admin';
 
 const serviceTokens = new Hono<AuthEnv>();
 serviceTokens.use('*', authMiddleware);
-serviceTokens.use('*', requireRole('master', 'ceo'));
-
-function assertHumanAdmin(c: any): Response | null {
-  const user = c.get('user');
-  if (user?.auth_type === 'service_token') {
-    return c.json({ error: 'Service tokens cannot manage service tokens.' }, 403);
-  }
-  return null;
-}
+serviceTokens.use('*', requireHumanMaster());
 
 function base64Url(bytes: Uint8Array): string {
   let binary = '';
@@ -48,9 +40,6 @@ function normalizeExpiresAt(value: unknown): string | null {
 }
 
 serviceTokens.get('/', async (c) => {
-  const denied = assertHumanAdmin(c);
-  if (denied) return denied;
-
   const result = await c.env.DB.prepare(`
     SELECT st.id, st.name, st.scope, st.token_prefix, st.expires_at, st.revoked_at,
            st.last_used_at, st.last_used_ip, st.created_at, st.updated_at, st.notes,
@@ -64,9 +53,6 @@ serviceTokens.get('/', async (c) => {
 });
 
 serviceTokens.post('/', async (c) => {
-  const denied = assertHumanAdmin(c);
-  if (denied) return denied;
-
   const user = c.get('user');
   const body = await c.req.json<{
     name?: string;
@@ -122,9 +108,6 @@ serviceTokens.post('/', async (c) => {
 });
 
 async function revokeToken(c: any): Promise<Response> {
-  const denied = assertHumanAdmin(c);
-  if (denied) return denied;
-
   const id = c.req.param('id');
   const existing = await c.env.DB.prepare('SELECT id, revoked_at FROM service_tokens WHERE id = ?')
     .bind(id).first() as { id: string; revoked_at: string | null } | null;

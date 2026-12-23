@@ -34,6 +34,8 @@ import {
   getContractAwardPeriod,
 } from '../../shared/contract-award';
 import { calculateContractAwardForUser } from '../lib/contract-award-ranking';
+import { ensureDatabaseTask } from '../lib/ensure-once';
+import { ensureUserProfileSchema } from '../lib/user-profile-schema';
 import { getLawitgoNewSettlements } from '../lib/lawitgo-new-settlement';
 import {
   loadPayrollRefundCandidates,
@@ -46,6 +48,7 @@ import {
   loadVideoProductionPayrollSummary,
 } from '../lib/video-production-requests';
 import { isExternalVideoProductionAssignee } from '../../shared/video-production';
+import { canAccessPayrollTarget } from '../../shared/sensitive-user-visibility';
 
 const LEAVE_HOURS_PER_DAY = 8;
 const CASE_ALLOWANCE_EXCLUDED_FROM_BONUS_BASIS_FROM = '2026-06';
@@ -79,14 +82,6 @@ function leaveDaysToHours(days: number): number {
 
 function leaveHoursToDays(hours: number): number {
   return Math.round((Number(hours || 0) / LEAVE_HOURS_PER_DAY) * 1000) / 1000;
-}
-
-async function ensureUsersResignedAtColumn(db: D1Database): Promise<void> {
-  const columns = await db.prepare('PRAGMA table_info(users)').all<{ name: string }>();
-  const names = new Set((columns.results || []).map((c) => c.name));
-  if (!names.has('resigned_at')) {
-    await db.prepare('ALTER TABLE users ADD COLUMN resigned_at TEXT').run();
-  }
 }
 
 async function buildTerminationSettlement(
@@ -204,7 +199,8 @@ function normalizePayrollInternalMemoPeriod(value: string): string {
 }
 
 async function ensurePayrollInternalMemosTable(db: D1Database): Promise<void> {
-  await db.prepare(`
+  return ensureDatabaseTask(db, 'payroll-internal-memos-v1', async () => {
+    await db.prepare(`
     CREATE TABLE IF NOT EXISTS payroll_internal_memos (
       id TEXT PRIMARY KEY,
       user_id TEXT NOT NULL,
@@ -216,7 +212,8 @@ async function ensurePayrollInternalMemosTable(db: D1Database): Promise<void> {
       updated_at TEXT NOT NULL DEFAULT (datetime('now')),
       UNIQUE(user_id, period)
     )
-  `).run();
+    `).run();
+  });
 }
 
 function isPayrollPaidMonth(month: string): boolean {
@@ -413,12 +410,14 @@ async function loadUserTeamName(db: D1Database, userId: string): Promise<string>
 }
 
 async function ensurePayrollCarryoversTable(db: D1Database): Promise<void> {
-  await db.prepare(`CREATE TABLE IF NOT EXISTS payroll_carryovers (
+  return ensureDatabaseTask(db, 'payroll-carryovers-v1', async () => {
+    await db.prepare(`CREATE TABLE IF NOT EXISTS payroll_carryovers (
     id TEXT PRIMARY KEY, user_id TEXT NOT NULL, origin_month TEXT NOT NULL, target_month TEXT NOT NULL,
     amount INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'pending', created_by TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL DEFAULT (datetime('now', '+9 hours')), updated_at TEXT NOT NULL DEFAULT (datetime('now', '+9 hours')),
     UNIQUE(user_id, origin_month)
-  )`).run();
+    )`).run();
+  });
 }
 
 async function loadPayrollCarryoverDeduction(
@@ -791,7 +790,7 @@ const ACCOUNTING_ROLES = ['master', 'ceo', 'accountant', 'accountant_asst'] as c
 const PAYROLL_EXTRA_USER_IDS = ['2b6b3606-e425-4361-a115-9283cfef842f'];
 const requirePayrollAccess = async (c: any, next: any) => {
   const user = c.get('user');
-  if (ACCOUNTING_ROLES.includes(user?.role) || PAYROLL_EXTRA_USER_IDS.includes(user?.sub)) {
+  if (user?.auth_type === 'user' && (ACCOUNTING_ROLES.includes(user?.role) || PAYROLL_EXTRA_USER_IDS.includes(user?.sub))) {
     return next();
   }
   return c.json({ error: '권한이 없습니다.' }, 403);
@@ -824,15 +823,27 @@ function getAsstScopedBranch(viewer: any): string | null {
 }
 
 async function canAccessUserPayroll(db: D1Database, viewer: any, targetUserId: string): Promise<boolean> {
-  void db;
-  void viewer;
-  void targetUserId;
-  return true;
+  const target = await db.prepare('SELECT role FROM users WHERE id = ? AND approved = 1')
+    .bind(targetUserId).first<{ role: string }>();
+  if (!target) return false;
+  return canAccessPayrollTarget(viewer, target.role, PAYROLL_EXTRA_USER_IDS.includes(String(viewer?.sub || '')));
 }
 
 export async function lockPaidPayrollSaves(db: D1Database): Promise<{ scanned: number; locked: number }> {
-  const rows = await db.prepare('SELECT user_id, period FROM payroll_saves WHERE locked = 0').all<any>();
-  return { scanned: rows.results?.length || 0, locked: 0 };
+  const rows = await db.prepare('SELECT id, period, data FROM payroll_saves WHERE locked = 0').all<{ id: string; period: string; data: string }>();
+  const due = (rows.results || []).filter((row) => {
+    if (!isPayrollPaidMonth(row.period)) return false;
+    const saved = parsePayrollSaveData(row.data);
+    return Boolean(saved.payroll_snapshot?.response);
+  });
+  if (due.length === 0) return { scanned: rows.results?.length || 0, locked: 0 };
+  const results = await db.batch(due.map((row) => db.prepare(
+    "UPDATE payroll_saves SET locked = 1, updated_at = datetime('now') WHERE id = ? AND locked = 0"
+  ).bind(row.id)));
+  return {
+    scanned: rows.results?.length || 0,
+    locked: results.reduce((sum, result) => sum + Number(result.meta?.changes || 0), 0),
+  };
 }
 
 // GET /api/payroll/internal-memo/:userId?period=YYYY-MM|YYYY년 M월
@@ -937,7 +948,7 @@ payroll.get('/:userId', requirePayrollAccess, async (c) => {
   }
   const periodLabel = payrollPeriodLabel(month);
   const isPaidPeriod = isPayrollPaidMonth(month);
-  await ensureUsersResignedAtColumn(db);
+  await ensureUserProfileSchema(db);
 
   // 1개월 구간 (급여/비율 공통)
   const monthStart = `${month}-01`;
@@ -1436,10 +1447,6 @@ payroll.post('/save', requireRole(...ACCOUNTING_ROLES), async (c) => {
   const saveMonth = parsePayrollPeriodMonth(period);
   if (!saveMonth) return c.json({ error: 'period는 YYYY-MM 또는 YYYY년 M월 형식이어야 합니다.' }, 400);
   const canonicalPeriod = payrollPeriodLabel(saveMonth);
-  if (false && isPayrollPaidMonth(canonicalPeriod)) {
-    return c.json({ error: '지급일(익월 5일)이 지난 급여정산은 수정할 수 없습니다.' }, 400);
-  }
-
   // 잠금 체크: 익달 5일 이후면 수정 불가
   const existingRows = await db.prepare(
     'SELECT id, period, locked FROM payroll_saves WHERE user_id = ? AND period IN (?, ?, ?)'
@@ -1970,6 +1977,9 @@ payroll.post('/unlock', requireRole('master', 'accountant'), async (c) => {
   const month = parsePayrollPeriodMonth(body.period);
   if (!month) return c.json({ error: 'period는 YYYY-MM 또는 YYYY년 M월 형식이어야 합니다.' }, 400);
   const canonicalPeriod = payrollPeriodLabel(month);
+  if (isPayrollPaidMonth(canonicalPeriod)) {
+    return c.json({ error: '지급일이 지난 급여정산은 확정 취소할 수 없습니다.' }, 400);
+  }
   const candidates = await db.prepare(
     'SELECT id, period FROM payroll_saves WHERE user_id = ? AND period IN (?, ?, ?)'
   ).bind(body.user_id, canonicalPeriod, body.period, month).all<{ id: string; period: string }>();

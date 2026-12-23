@@ -246,36 +246,51 @@ export async function runMonthlyAggregation(env: any): Promise<{ prevMonth: stri
   const { end: period_end } = monthRange(prevYM);
 
   const usersRes = await db.prepare(`
-    SELECT u.id, COALESCE(ua.standard_sales, 0) as standard_sales
+    WITH period_sales AS (
+      SELECT sr.user_id, COALESCE(SUM(sr.amount), 0) AS total_sales
+      FROM sales_records sr
+      WHERE ${recognizedSalesDateSql('sr')} BETWEEN ? AND ?
+        AND ${confirmedSalesSql('sr')}
+        AND sr.direction != 'expense'
+        AND COALESCE(sr.exclude_from_count, 0) = 0
+      GROUP BY sr.user_id
+    ), latest_previous_period AS (
+      SELECT user_id, MAX(period_start) AS period_start
+      FROM sales_evaluations
+      WHERE period_end < ?
+      GROUP BY user_id
+    ), previous_evaluations AS (
+      SELECT evaluation.user_id, evaluation.consecutive_misses
+      FROM sales_evaluations evaluation
+      JOIN latest_previous_period latest
+        ON latest.user_id = evaluation.user_id
+       AND latest.period_start = evaluation.period_start
+    )
+    SELECT u.id,
+      COALESCE(ua.standard_sales, 0) AS standard_sales,
+      COALESCE(period_sales.total_sales, 0) AS total_sales,
+      COALESCE(previous_evaluations.consecutive_misses, 0) AS previous_misses
     FROM users u
     LEFT JOIN user_accounting ua ON ua.user_id = u.id
+    LEFT JOIN period_sales ON period_sales.user_id = u.id
+    LEFT JOIN previous_evaluations ON previous_evaluations.user_id = u.id
     WHERE ${SALES_EVALUATION_EMPLOYEE_FILTER}
       AND COALESCE(ua.pay_type, 'salary') = 'salary'
       AND COALESCE(ua.standard_sales, 0) > 0
-  `).bind(JEONG_MINHO_ID).all<{ id: string; standard_sales: number }>();
+  `).bind(period_start, period_end, period_start, JEONG_MINHO_ID).all<{
+    id: string;
+    standard_sales: number;
+    total_sales: number;
+    previous_misses: number;
+  }>();
   const fullTimers = usersRes.results || [];
 
-  let evalCount = 0;
-  for (const u of fullTimers) {
-    // 직전 평가의 consecutive_misses 조회
-    const prevEval = await db.prepare(
-      `SELECT consecutive_misses FROM sales_evaluations WHERE user_id = ? AND period_end < ? ORDER BY period_start DESC LIMIT 1`
-    ).bind(u.id, period_start).first<{ consecutive_misses: number }>();
-
-    // 직전 2개월 매출 합계 (확정만)
-    const totRes = await db.prepare(`
-      SELECT COALESCE(SUM(amount), 0) as total FROM sales_records
-      WHERE user_id = ? AND ${recognizedSalesDateSql('sales_records')} BETWEEN ? AND ?
-        AND ${confirmedSalesSql('sales_records')}
-        AND direction != 'expense'
-        AND COALESCE(exclude_from_count, 0) = 0
-    `).bind(u.id, period_start, period_end).first<{ total: number }>();
-    const totalSales = totRes?.total || 0;
-
+  const evaluationStatements = fullTimers.map((u) => {
+    const totalSales = Number(u.total_sales || 0);
     const metTarget = totalSales >= u.standard_sales ? 1 : 0;
-    const consecutive = metTarget ? 0 : (prevEval?.consecutive_misses || 0) + 1;
+    const consecutive = metTarget ? 0 : Number(u.previous_misses || 0) + 1;
 
-    await db.prepare(`
+    return db.prepare(`
       INSERT OR REPLACE INTO sales_evaluations
         (id, user_id, period_start, period_end, standard_sales, total_sales, met_target, consecutive_misses, created_at, updated_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))
@@ -283,9 +298,10 @@ export async function runMonthlyAggregation(env: any): Promise<{ prevMonth: stri
       `eval-${u.id}-${period_start}`,
       u.id, period_start, period_end,
       u.standard_sales, totalSales, metTarget, consecutive,
-    ).run();
-    evalCount++;
-  }
+    );
+  });
+  if (evaluationStatements.length > 0) await db.batch(evaluationStatements);
+  const evalCount = evaluationStatements.length;
 
   console.log(`[analytics-monthly] prev month ${prevYM} aggregated, ${evalCount} evaluations created`);
   return { prevMonth: prevYM, users: r.users, evaluations: evalCount };

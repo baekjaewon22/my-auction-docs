@@ -1,7 +1,10 @@
 /*
   ! X-Frame-Options
-  Content-Security-Policy: frame-ancestors 'self' http://127.0.0.1:5173 http://127.0.0.1:5174;
+  Content-Security-Policy: default-src 'self'; script-src 'self' https://accounts.google.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self' https://accounts.google.com https://www.googleapis.com https://*.googleapis.com; frame-src 'self' blob: https://accounts.google.com https://drive.google.com https://auction-planner.kr; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self';
   Cross-Origin-Opener-Policy: same-origin-allow-popups
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+  Strict-Transport-Security: max-age=31536000; includeSubDomains
 
 /push-sw.js
   Content-Type: application/javascript; charset=utf-8

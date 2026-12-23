@@ -1,4 +1,5 @@
 import { APP_URL } from '../alimtalk';
+import { ensureDatabaseTask } from './ensure-once.ts';
 
 type SlackEnv = { DB: D1Database } & Record<string, unknown>;
 
@@ -40,7 +41,8 @@ const MAX_SAMPLES = 5;
 const KST_OFFSET_MS = 9 * 60 * 60 * 1000;
 
 async function ensureSlackAccountingLogTable(db: D1Database): Promise<void> {
-  await db.prepare(`
+  await ensureDatabaseTask(db, 'accounting-slack-log-schema-v1', async () => {
+    await db.prepare(`
     CREATE TABLE IF NOT EXISTS slack_accounting_logs (
       id TEXT PRIMARY KEY,
       run_key TEXT NOT NULL,
@@ -54,16 +56,17 @@ async function ensureSlackAccountingLogTable(db: D1Database): Promise<void> {
       sent_at TEXT,
       created_at TEXT NOT NULL DEFAULT (datetime('now', '+9 hours'))
     )
-  `).run();
-  await db.prepare(`
+    `).run();
+    await db.prepare(`
     CREATE INDEX IF NOT EXISTS idx_slack_accounting_logs_run
     ON slack_accounting_logs(run_key, status)
-  `).run();
-  await db.prepare(`
+    `).run();
+    await db.prepare(`
     CREATE UNIQUE INDEX IF NOT EXISTS idx_slack_accounting_logs_success_once
     ON slack_accounting_logs(run_key, group_label)
     WHERE status = 'success'
-  `).run();
+    `).run();
+  });
 }
 
 async function insertSlackAccountingLog(

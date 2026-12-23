@@ -35,7 +35,10 @@ export async function issuePrintToken(env: any, docId: string): Promise<{ token:
 
 export async function verifyPrintToken(token: string, env: any): Promise<{ docId: string; jti: string } | null> {
   try {
-    const { payload } = await jwtVerify(token, await printSigningKey(env), { audience: 'print-render-session' });
+    const { payload } = await jwtVerify(token, await printSigningKey(env), {
+      algorithms: ['HS256'],
+      audience: 'print-render-session',
+    });
     if (payload.sub !== 'print-bot' || typeof payload.docId !== 'string' || typeof payload.jti !== 'string') return null;
     const db = env.DB as D1Database;
     await ensureExpenseReceiptSchema(db);

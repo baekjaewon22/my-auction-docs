@@ -7,7 +7,7 @@ const payrollList = readFileSync(new URL('../src/react-app/components/EmployeePa
 
 test('개인 정산서와 전직원 내역은 프리랜서 공용 합산식을 사용한다', () => {
   for (const source of [payrollPage, payrollList]) {
-    assert.match(source, /import \{ calculateFreelancerSettlement \} from '\.\.\/\.\.\/shared\/freelancer-settlement';/);
+    assert.match(source, /import \{[^}]*calculateFreelancerSettlement[^}]*\} from '\.\.\/\.\.\/shared\/freelancer-settlement';/);
     assert.match(source, /const settlement = calculateFreelancerSettlement\(\{/);
     assert.doesNotMatch(source, /contractAwardTax|performanceIncome/);
   }

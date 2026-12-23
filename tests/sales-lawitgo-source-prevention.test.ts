@@ -126,13 +126,15 @@ test('Lawitgo 발송 중·완료 매출은 모든 업무성과 삭제 경로에�
     "sales.delete('/by-entry/:entryId', async (c) =>",
     '// ━━━ 대시보드용 알림 ━━━',
   );
-  const directDelete = sourceBetween(
+  const deleteHelper = sourceBetween(
     routeSource,
-    "sales.delete('/:id', requireRole",
-    '// PUT /api/sales/:id/phone',
+    'async function deleteSalesRecord',
+    '// POST /api/sales/bulk-delete',
   );
   assert.match(cleanup, /assertLawitgoWinningSaleDeletable/);
   assert.match(cleanup, /status NOT IN \('sending', 'sent'\)/);
   assert.match(byEntryDelete, /assertLawitgoWinningSaleDeletable/);
-  assert.match(directDelete, /assertLawitgoWinningSaleDeletable/);
+  assert.match(deleteHelper, /assertLawitgoWinningSaleDeletable/);
+  assert.match(routeSource, /sales\.delete\('\/:id'[\s\S]*?deleteSalesRecord/);
+  assert.match(routeSource, /sales\.post\('\/bulk-delete'[\s\S]*?deleteSalesRecord/);
 });

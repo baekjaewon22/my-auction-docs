@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import type { Context, Next } from 'hono';
 import type { AuthEnv, JwtPayload } from '../types';
 import { authMiddleware } from '../middleware/auth.ts';
+import { ensureDatabaseTask } from '../lib/ensure-once.ts';
 
 type CodexLogRole = 'user' | 'assistant';
 
@@ -21,8 +22,9 @@ async function sha256Hex(value: string): Promise<string> {
 }
 
 async function ensureDeveloperSettingsSchema(db: D1Database): Promise<void> {
-  await db.batch([
-    db.prepare(`
+  return ensureDatabaseTask(db, 'developer-settings-schema-v1', async () => {
+    await db.batch([
+      db.prepare(`
       CREATE TABLE IF NOT EXISTS codex_conversations (
         id TEXT PRIMARY KEY,
         source_session_id TEXT NOT NULL UNIQUE,
@@ -37,9 +39,9 @@ async function ensureDeveloperSettingsSchema(db: D1Database): Promise<void> {
         created_at TEXT NOT NULL DEFAULT (datetime('now')),
         updated_at TEXT NOT NULL DEFAULT (datetime('now'))
       )
-    `),
-    db.prepare('CREATE INDEX IF NOT EXISTS idx_codex_conversations_updated ON codex_conversations(last_message_at DESC)'),
-    db.prepare(`
+      `),
+      db.prepare('CREATE INDEX IF NOT EXISTS idx_codex_conversations_updated ON codex_conversations(last_message_at DESC)'),
+      db.prepare(`
       CREATE TABLE IF NOT EXISTS codex_sync_tokens (
         id TEXT PRIMARY KEY,
         name TEXT NOT NULL,
@@ -48,20 +50,21 @@ async function ensureDeveloperSettingsSchema(db: D1Database): Promise<void> {
         last_used_at TEXT,
         created_at TEXT NOT NULL DEFAULT (datetime('now'))
       )
-    `),
-    db.prepare(`
+      `),
+      db.prepare(`
       CREATE TABLE IF NOT EXISTS codex_sync_settings (
         id TEXT PRIMARY KEY,
         retention_days INTEGER NOT NULL DEFAULT 180 CHECK (retention_days BETWEEN 30 AND 3650),
         updated_by TEXT,
         updated_at TEXT NOT NULL DEFAULT (datetime('now'))
       )
-    `),
-    db.prepare(`
+      `),
+      db.prepare(`
       INSERT OR IGNORE INTO codex_sync_settings (id, retention_days)
       VALUES ('default', 180)
-    `),
-  ]);
+      `),
+    ]);
+  });
 }
 
 async function codexRetentionDays(db: D1Database): Promise<number> {
@@ -122,9 +125,9 @@ async function authenticateRequest(c: Context<AuthEnv>, next: Next) {
       : false;
     const token = matchesEnvironmentSecret ? { id: 'worker-secret', name: 'Codex sync' } : await c.env.DB.prepare(`
       SELECT id, name FROM codex_sync_tokens
-      WHERE (token_hash = ? OR token_hash = ?) AND active = 1
+      WHERE token_hash = ? AND active = 1
       LIMIT 1
-    `).bind(tokenHash, syncToken).first<{ id: string; name: string }>();
+    `).bind(tokenHash).first<{ id: string; name: string }>();
     if (!token) return c.json({ error: 'Not found.' }, 404);
     if (!matchesEnvironmentSecret) {
       await c.env.DB.prepare("UPDATE codex_sync_tokens SET last_used_at = datetime('now') WHERE id = ?")

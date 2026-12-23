@@ -8,6 +8,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useParams, useSearchParams } from 'react-router-dom';
 import { signatureDisplayName } from '../../shared/signature-display';
 import { EXPENSE_RECEIPT_REPRESENTATIVE_STAMP, EXPENSE_RECEIPT_TEMPLATE_ID } from '../../shared/expense-receipt';
+import { sanitizeHtml } from '../lib/sanitizeHtml';
 
 interface Sig {
   id: string;
@@ -311,7 +312,7 @@ function GenericDocPrint({ doc, signatures, steps }: { doc: Doc; signatures: Sig
       </div>
 
       <h2 style={{ textAlign: 'center', marginBottom: 16, fontSize: 18 }}>{doc.title}</h2>
-      <div dangerouslySetInnerHTML={{ __html: doc.content || '' }} style={{ fontSize: 12, lineHeight: 1.6 }} />
+      <div dangerouslySetInnerHTML={{ __html: sanitizeHtml(doc.content || '') }} style={{ fontSize: 12, lineHeight: 1.6 }} />
     </div>
   );
 }
@@ -352,7 +353,7 @@ function PropertyReportPrint({ doc, signatures, steps }: { doc: Doc; signatures:
   // placeholder span 제거
   const cleanHtml = (html: string): string => {
     if (!html) return '';
-    return html.replace(/<span[^>]*color:\s*#ccc[^>]*>[\s\S]*?<\/span>/gi, '');
+    return sanitizeHtml(html.replace(/<span[^>]*color:\s*#ccc[^>]*>[\s\S]*?<\/span>/gi, ''));
   };
 
   const thS: React.CSSProperties = {

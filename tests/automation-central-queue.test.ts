@@ -83,7 +83,8 @@ test('브라우저가 실행기 비밀번호나 consultant 식별자를 전달�
   assert.doesNotMatch(frontend, /myauction_pw/);
   assert.match(report, /local-profile[\s\S]*410/);
   assert.match(report, /owner_user_id !== authUser\.sub/);
-  assert.match(agentRoute, /myauction_pw: String\(job\.myauction_pw/);
+  assert.match(agentRoute, /decryptCredential\(String\(job\.myauction_pw/);
+  assert.match(agentRoute, /myauction_pw: credential\.value/);
 });
 
 test('실행기는 구버전 차단 후 한 건만 원자적으로 임대한다', () => {

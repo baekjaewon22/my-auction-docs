@@ -340,15 +340,11 @@ drive.get('/test-access-token', requireRole(...DRIVE_ADMIN_ROLES), async (c) => 
   if (!clientSecret) return c.json({ error: 'GOOGLE_CLIENT_SECRET 미설정' }, 500);
   const s = await db.prepare("SELECT refresh_token_encrypted, token_iv FROM drive_settings WHERE id = 'default'").first<any>();
   if (!s?.refresh_token_encrypted) return c.json({ error: '연결 안 됨' }, 400);
-  try {
-    const refresh = await decryptToken(s.refresh_token_encrypted, s.token_iv, clientSecret);
-    const tok = await refreshAccessToken(refresh, clientSecret);
-    // 실제 동작 검증: 루트 폴더 조회
-    await findOrCreateFolder(tok.access_token, 'root', '_drive_test_ok').catch(() => {});
-    return c.json({ success: true, expires_in: tok.expires_in });
-  } catch (err: any) {
-    return c.json({ error: err.message || String(err) }, 500);
-  }
+  const refresh = await decryptToken(s.refresh_token_encrypted, s.token_iv, clientSecret);
+  const tok = await refreshAccessToken(refresh, clientSecret);
+  // 실제 동작 검증: 루트 폴더 조회
+  await findOrCreateFolder(tok.access_token, 'root', '_drive_test_ok').catch(() => {});
+  return c.json({ success: true, expires_in: tok.expires_in });
 });
 
 export default drive;

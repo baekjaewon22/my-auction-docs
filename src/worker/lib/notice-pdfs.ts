@@ -7,6 +7,7 @@ import {
   noticePdfDownloadResponseHeaders,
   noticePdfResponseHeaders,
 } from './admin-note-attachments.ts';
+import { ensureDatabaseTask } from './ensure-once.ts';
 
 const KST_NOW_SQL = "datetime('now', '+9 hours')";
 
@@ -46,7 +47,8 @@ export type NoticePdfDeliveryResult =
   | { ok: false; status: 403 | 404 | 413 | 415 | 503; error: string };
 
 export async function ensureNoticePdfTables(db: D1Database): Promise<void> {
-  await db.prepare(`
+  return ensureDatabaseTask(db, 'notice-pdf-schema-v1', async () => {
+    await db.prepare(`
     CREATE TABLE IF NOT EXISTS notice_pdf_attachments (
       id TEXT PRIMARY KEY,
       note_id TEXT NOT NULL,
@@ -58,8 +60,8 @@ export async function ensureNoticePdfTables(db: D1Database): Promise<void> {
       created_at TEXT DEFAULT (datetime('now', '+9 hours')),
       FOREIGN KEY (note_id) REFERENCES admin_notes(id) ON DELETE CASCADE
     )
-  `).run();
-  await db.prepare(`
+    `).run();
+    await db.prepare(`
     CREATE TABLE IF NOT EXISTS notice_pdf_cleanup_queue (
       object_key TEXT PRIMARY KEY,
       attachment_id TEXT,
@@ -71,9 +73,10 @@ export async function ensureNoticePdfTables(db: D1Database): Promise<void> {
       created_at TEXT DEFAULT (datetime('now', '+9 hours')),
       updated_at TEXT DEFAULT (datetime('now', '+9 hours'))
     )
-  `).run();
-  await db.prepare('CREATE INDEX IF NOT EXISTS idx_notice_pdf_note ON notice_pdf_attachments(note_id)').run();
-  await db.prepare('CREATE INDEX IF NOT EXISTS idx_notice_pdf_cleanup_due ON notice_pdf_cleanup_queue(not_before, created_at)').run();
+    `).run();
+    await db.prepare('CREATE INDEX IF NOT EXISTS idx_notice_pdf_note ON notice_pdf_attachments(note_id)').run();
+    await db.prepare('CREATE INDEX IF NOT EXISTS idx_notice_pdf_cleanup_due ON notice_pdf_cleanup_queue(not_before, created_at)').run();
+  });
 }
 
 export function noticePdfObjectKey(noteId: string, attachmentId: string, fileName: string): string {

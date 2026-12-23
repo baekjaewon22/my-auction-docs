@@ -1,5 +1,6 @@
 import { branchAliases, normalizeBranchName } from './branchAliases.ts';
 import type { JwtPayload } from '../types.ts';
+import { ensureDatabaseTask } from './ensure-once.ts';
 
 const ADMIN_EXTRA_BRANCHES: Record<string, string[]> = {
   // 진성헌(서초·admin·본부장): 서초 + 대전 열람
@@ -7,7 +8,8 @@ const ADMIN_EXTRA_BRANCHES: Record<string, string[]> = {
 };
 
 export async function ensureBranchApprovalOverridesTable(db: D1Database) {
-  await db.prepare(`
+  return ensureDatabaseTask(db, 'branch-approval-overrides-schema-v1', async () => {
+    await db.prepare(`
     CREATE TABLE IF NOT EXISTS branch_approval_overrides (
       id TEXT PRIMARY KEY,
       branch TEXT NOT NULL UNIQUE,
@@ -17,8 +19,9 @@ export async function ensureBranchApprovalOverridesTable(db: D1Database) {
       updated_at TEXT NOT NULL DEFAULT (datetime('now', '+9 hours')),
       FOREIGN KEY (approver_id) REFERENCES users(id) ON DELETE CASCADE
     )
-  `).run();
-  await db.prepare('CREATE INDEX IF NOT EXISTS idx_branch_approval_overrides_branch ON branch_approval_overrides(branch)').run();
+    `).run();
+    await db.prepare('CREATE INDEX IF NOT EXISTS idx_branch_approval_overrides_branch ON branch_approval_overrides(branch)').run();
+  });
 }
 
 export async function applyBranchApprovalOverride(

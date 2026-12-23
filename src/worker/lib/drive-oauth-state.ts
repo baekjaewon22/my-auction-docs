@@ -1,4 +1,5 @@
 import { SignJWT, jwtVerify } from 'jose';
+import { ensureDatabaseTask } from './ensure-once.ts';
 
 export const DRIVE_OAUTH_ADMIN_ROLES = ['master', 'ceo', 'cc_ref', 'admin', 'accountant'] as const;
 
@@ -30,7 +31,8 @@ export async function verifyDriveOAuthState(
 }
 
 export async function ensureDriveOAuthStateTable(db: D1Database): Promise<void> {
-  await db.prepare(`
+  await ensureDatabaseTask(db, 'drive-oauth-state-schema-v1', async () => {
+    await db.prepare(`
     CREATE TABLE IF NOT EXISTS drive_oauth_states (
       nonce TEXT PRIMARY KEY,
       user_id TEXT NOT NULL,
@@ -38,8 +40,9 @@ export async function ensureDriveOAuthStateTable(db: D1Database): Promise<void> 
       used_at TEXT,
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     )
-  `).run();
-  await db.prepare('CREATE INDEX IF NOT EXISTS idx_drive_oauth_states_expiry ON drive_oauth_states(expires_at)').run();
+    `).run();
+    await db.prepare('CREATE INDEX IF NOT EXISTS idx_drive_oauth_states_expiry ON drive_oauth_states(expires_at)').run();
+  });
 }
 
 export async function createDriveOAuthState(db: D1Database, userId: string, clientSecret: string): Promise<string> {

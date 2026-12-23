@@ -1,5 +1,6 @@
 import { APP_URL } from '../alimtalk';
 import type { JwtPayload } from '../types';
+import { ensureDatabaseTask } from './ensure-once.ts';
 
 type RoomReservationSlackInput = {
   reservationId?: string;
@@ -76,7 +77,8 @@ function chooseSlackWebhook(env: RoomReservationSlackEnv): SlackWebhookChoice {
 
 async function ensureRoomSlackLogTable(db?: D1Database): Promise<void> {
   if (!db) return;
-  await db.prepare(`
+  await ensureDatabaseTask(db, 'room-reservation-slack-log-schema-v1', async () => {
+    await db.prepare(`
     CREATE TABLE IF NOT EXISTS room_reservation_slack_logs (
       id TEXT PRIMARY KEY,
       reservation_id TEXT NOT NULL DEFAULT '',
@@ -85,11 +87,12 @@ async function ensureRoomSlackLogTable(db?: D1Database): Promise<void> {
       error_message TEXT NOT NULL DEFAULT '',
       created_at TEXT NOT NULL DEFAULT (datetime('now', '+9 hours'))
     )
-  `).run();
-  await db.prepare(`
+    `).run();
+    await db.prepare(`
     CREATE INDEX IF NOT EXISTS idx_room_res_slack_logs_reservation
     ON room_reservation_slack_logs(reservation_id, created_at)
-  `).run();
+    `).run();
+  });
 }
 
 async function insertRoomSlackLog(

@@ -1,4 +1,5 @@
 import { APP_URL } from '../alimtalk.ts';
+import { ensureDatabaseTask } from './ensure-once.ts';
 
 type EvictionQuoteSlackEnv = Record<string, unknown> & { DB?: D1Database };
 
@@ -53,7 +54,8 @@ export function renderEvictionQuoteSlackMessage(input: EvictionQuoteSlackInput):
 
 async function ensureSlackLogTable(db?: D1Database): Promise<void> {
   if (!db) return;
-  await db.prepare(`
+  await ensureDatabaseTask(db, 'eviction-quote-slack-log-schema-v1', async () => {
+    await db.prepare(`
     CREATE TABLE IF NOT EXISTS eviction_quote_slack_logs (
       id TEXT PRIMARY KEY,
       note_id TEXT NOT NULL,
@@ -62,16 +64,17 @@ async function ensureSlackLogTable(db?: D1Database): Promise<void> {
       error_message TEXT NOT NULL DEFAULT '',
       created_at TEXT NOT NULL DEFAULT (datetime('now', '+9 hours'))
     )
-  `).run();
-  await db.prepare(`
+    `).run();
+    await db.prepare(`
     CREATE INDEX IF NOT EXISTS idx_eviction_quote_slack_logs_note
     ON eviction_quote_slack_logs(note_id, created_at)
-  `).run();
-  await db.prepare(`
+    `).run();
+    await db.prepare(`
     CREATE UNIQUE INDEX IF NOT EXISTS idx_eviction_quote_slack_success_once
     ON eviction_quote_slack_logs(note_id)
     WHERE status = 'success'
-  `).run();
+    `).run();
+  });
 }
 
 async function hasSuccessfulLog(db: D1Database | undefined, noteId: string): Promise<boolean> {

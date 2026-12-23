@@ -91,6 +91,6 @@ test('계약 랭킹은 선택된 정책 구간으로 조회하면서 기존 상�
   assert.match(salesPage, /api\.sales\.ranking\(startMonth, endMonth\)/);
   assert.match(salesPage, /rank: u\.backendRank \?\? fallbackRank/);
   assert.match(salesPage, /ranking\.filter\(u => u\.rank <= 3\)\.map/);
-  assert.match(salesPage, /u\.totalAmount\.toLocaleString\(\)\}원/);
+  assert.match(salesPage, /displaySalesAmount\(u\.totalAmount\)\.toLocaleString\(\)\}원/);
   assert.doesNotMatch(salesPage, /50만원|30만원|최소\s*10|포상\s*조건/);
 });

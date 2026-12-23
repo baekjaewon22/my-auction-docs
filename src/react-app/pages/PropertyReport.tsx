@@ -7,6 +7,7 @@ import SignaturePanel, { hasSavedSignature, quickSign } from '../components/Sign
 import type { SignatureType } from '../components/SignaturePanel';
 import ApprovalBar from '../components/ApprovalBar';
 import { FileDown, Save, ArrowLeft, Send, Printer, X as XIcon } from 'lucide-react';
+import { sanitizeHtml } from '../lib/sanitizeHtml';
 
 // 직인 사용 가능 역할
 const STAMP_ROLES = ['master', 'ceo', 'cc_ref', 'admin', 'accountant', 'accountant_asst'];
@@ -380,7 +381,7 @@ export default function PropertyReport() {
           updateField(k, text);
           checkOverflow();
         }}
-        dangerouslySetInnerHTML={{ __html: val || (ph ? `<span style="color:#ccc">${ph}</span>` : '&nbsp;') }}
+        dangerouslySetInnerHTML={{ __html: sanitizeHtml(val || (ph ? `<span style="color:#ccc">${ph}</span>` : '&nbsp;')) }}
       />
     );
   };
@@ -592,7 +593,7 @@ export default function PropertyReport() {
                   }}
                   onInput={() => checkOverflow()}
                   onBlur={(e) => { updateField('extinguish', e.currentTarget.innerHTML || ''); checkOverflow(); }}
-                  dangerouslySetInnerHTML={{ __html: fields.extinguish && !fields.extinguish.includes('color:#ccc') ? fields.extinguish : '<span style="color:#ccc">내용 입력</span>' }} />
+                  dangerouslySetInnerHTML={{ __html: sanitizeHtml(fields.extinguish && !fields.extinguish.includes('color:#ccc') ? fields.extinguish : '<span style="color:#ccc">내용 입력</span>') }} />
               </div>
               <div style={{ marginBottom: 2 }}>2. <b style={{ color: '#1a2744' }}>임차권리 인수사항</b>
                 <div style={{ borderBottom: '1px solid #aaa', padding: '2px 4px', background: isEditable ? '#fffde7' : 'transparent', lineHeight: 1.45, outline: 'none', whiteSpace: 'pre-wrap', fontSize: '8.5pt', minHeight: '1.3em', color: '#1a1a1a' }}
@@ -605,7 +606,7 @@ export default function PropertyReport() {
                   }}
                   onInput={() => checkOverflow()}
                   onBlur={(e) => { updateField('priority', e.currentTarget.innerHTML || ''); checkOverflow(); }}
-                  dangerouslySetInnerHTML={{ __html: fields.priority && !fields.priority.includes('color:#ccc') ? fields.priority : '<span style="color:#ccc">내용 입력</span>' }} />
+                  dangerouslySetInnerHTML={{ __html: sanitizeHtml(fields.priority && !fields.priority.includes('color:#ccc') ? fields.priority : '<span style="color:#ccc">내용 입력</span>') }} />
               </div>
               <div style={{ marginBottom: 2 }}>3. <b style={{ color: '#1a2744' }}>무잉여 / 취하 가능성</b>
                 <div style={{ borderBottom: '1px solid #aaa', padding: '2px 4px', background: isEditable ? '#fffde7' : 'transparent', lineHeight: 1.45, outline: 'none', whiteSpace: 'pre-wrap', fontSize: '8.5pt', minHeight: '1.3em', color: '#1a1a1a' }}
@@ -618,7 +619,7 @@ export default function PropertyReport() {
                   }}
                   onInput={() => checkOverflow()}
                   onBlur={(e) => { updateField('futile', e.currentTarget.innerHTML || ''); checkOverflow(); }}
-                  dangerouslySetInnerHTML={{ __html: fields.futile && !fields.futile.includes('color:#ccc') ? fields.futile : '<span style="color:#ccc">내용 입력</span>' }} />
+                  dangerouslySetInnerHTML={{ __html: sanitizeHtml(fields.futile && !fields.futile.includes('color:#ccc') ? fields.futile : '<span style="color:#ccc">내용 입력</span>') }} />
               </div>
               <div style={{ marginBottom: 2 }}>4. <b style={{ color: '#1a2744' }}>특이사항</b>
                 <div style={{ minHeight: '8em', borderBottom: '1px solid #aaa', padding: '2px 4px', background: isEditable ? '#fffde7' : 'transparent', lineHeight: 1.45, outline: 'none', whiteSpace: 'pre-wrap', fontSize: '8.5pt', color: '#1a1a1a' }}
@@ -640,7 +641,7 @@ export default function PropertyReport() {
                     updateField('special', html);
                     checkOverflow();
                   }}
-                  dangerouslySetInnerHTML={{ __html: fields.special && !fields.special.includes('color:#ccc') ? fields.special : '<span style="color:#ccc">내용 입력</span>' }} />
+                  dangerouslySetInnerHTML={{ __html: sanitizeHtml(fields.special && !fields.special.includes('color:#ccc') ? fields.special : '<span style="color:#ccc">내용 입력</span>') }} />
               </div>
               <p style={{ fontSize: '7.5pt', color: '#c0392b', marginTop: 2 }}>* 경매물건 분석 사항은 컨설팅 브리핑자료시 참조</p>
             </div>

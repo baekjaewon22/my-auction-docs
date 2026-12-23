@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import type { AuthEnv } from '../types';
 import { authMiddleware, requireRole } from '../middleware/auth';
+import { ensureDatabaseTask } from '../lib/ensure-once';
 
 const links = new Hono<AuthEnv>();
 links.use('*', authMiddleware);
@@ -22,7 +23,8 @@ function redactSuggestedPrice<T extends { activity_type?: string; data?: string 
 }
 
 async function ensureOutdoorExemptionTable(db: D1Database): Promise<void> {
-  await db.prepare(`
+  return ensureDatabaseTask(db, 'outdoor-exemption-table-v1', async () => {
+    await db.prepare(`
     CREATE TABLE IF NOT EXISTS outdoor_report_exemptions (
       id TEXT PRIMARY KEY,
       journal_entry_id TEXT NOT NULL,
@@ -39,8 +41,9 @@ async function ensureOutdoorExemptionTable(db: D1Database): Promise<void> {
       updated_at TEXT DEFAULT (datetime('now', '+9 hours'))
     )
   `).run();
-  await db.prepare('CREATE INDEX IF NOT EXISTS idx_outdoor_exemptions_entry_status ON outdoor_report_exemptions(journal_entry_id, status)').run();
-  await db.prepare('CREATE INDEX IF NOT EXISTS idx_outdoor_exemptions_status ON outdoor_report_exemptions(status, created_at)').run();
+    await db.prepare('CREATE INDEX IF NOT EXISTS idx_outdoor_exemptions_entry_status ON outdoor_report_exemptions(journal_entry_id, status)').run();
+    await db.prepare('CREATE INDEX IF NOT EXISTS idx_outdoor_exemptions_status ON outdoor_report_exemptions(status, created_at)').run();
+  });
 }
 
 // ─────────────────────────────────────────────────────────

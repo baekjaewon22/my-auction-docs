@@ -25,17 +25,16 @@ import {
   buildVideoProductionCalendarEvents,
   ensureVideoProductionRequestTable,
 } from '../lib/video-production-requests.ts';
+import { ensureDatabaseTask } from '../lib/ensure-once.ts';
 
 const personalCalendar = new Hono<AuthEnv>();
 personalCalendar.use('*', authMiddleware);
 
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
-const preparedDatabases = new WeakSet<object>();
-
 async function ensurePersonalCalendarTable(db: D1Database): Promise<void> {
-  if (preparedDatabases.has(db as unknown as object)) return;
-  await db.batch([
-    db.prepare(`
+  return ensureDatabaseTask(db, 'personal-calendar-schema-v1', async () => {
+    await db.batch([
+      db.prepare(`
       CREATE TABLE IF NOT EXISTS personal_calendar_events (
         id TEXT PRIMARY KEY,
         user_id TEXT NOT NULL,
@@ -49,17 +48,17 @@ async function ensurePersonalCalendarTable(db: D1Database): Promise<void> {
         updated_at TEXT NOT NULL DEFAULT (datetime('now')),
         FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
       )
-    `),
-    db.prepare(`
+      `),
+      db.prepare(`
       CREATE INDEX IF NOT EXISTS idx_personal_calendar_events_user_date
       ON personal_calendar_events(user_id, event_date)
-    `),
-    db.prepare(`
+      `),
+      db.prepare(`
       CREATE INDEX IF NOT EXISTS idx_personal_calendar_events_user_end_date
       ON personal_calendar_events(user_id, end_date)
-    `),
-  ]);
-  preparedDatabases.add(db as unknown as object);
+      `),
+    ]);
+  });
 }
 
 function parseDate(value: string): number | null {

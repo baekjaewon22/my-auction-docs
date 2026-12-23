@@ -162,7 +162,9 @@ test('일반 목록·엑셀 출력·미작성 목록은 같은 서버 범위 res
   const dashboard = readFileSync(new URL('../src/react-app/pages/Dashboard.tsx', import.meta.url), 'utf8');
   const salesPage = readFileSync(new URL('../src/react-app/pages/Sales.tsx', import.meta.url), 'utf8');
 
-  assert.equal((route.match(/resolveSalesRecordSqlScope\(db, user\)/g) || []).length, 3);
+  assert.equal((route.match(/resolveSalesRecordSqlScope\(db, user\)/g) || []).length, 4);
+  assert.match(route, /canAccessSalesRecordMutation[\s\S]*?resolveSalesRecordSqlScope/);
+  assert.match(route, /async function deleteSalesRecord[\s\S]*?canAccessSalesRecordMutation\(db, user, id\)/);
   assert.match(dashboard, /salesMissingAlertScopeTitle\(user \|\| \{\}\)/);
   const directorFilterStart = salesPage.indexOf('{/* 총괄이사: 본인 관할 지사 + 본인 매출 */}');
   const directorFilterEnd = salesPage.indexOf('{/* 담당자 필터:', directorFilterStart);

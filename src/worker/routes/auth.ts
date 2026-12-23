@@ -12,6 +12,7 @@ import {
   passwordNeedsRehash,
 } from '../../shared/password-security.ts';
 import { ensurePasswordSecuritySchema } from '../lib/password-security-schema.ts';
+import { ensureUserProfileSchema } from '../lib/user-profile-schema.ts';
 
 const auth = new Hono<AuthEnv>();
 
@@ -21,21 +22,61 @@ const RESET_RATE_WINDOW_MS = 15 * 60 * 1000;
 const RESET_RATE_LIMIT = 3;
 const RESET_MAX_ATTEMPTS = 5;
 const FORGOT_RESPONSE = '입력한 정보와 일치하는 계정이 있으면 인증번호가 발송됩니다.';
+const LOGIN_FAILURE_LIMIT = 5;
+const LOGIN_IP_FAILURE_LIMIT = 25;
+const LOGIN_LOCK_MS = 15 * 60 * 1000;
+const LOGIN_FAILURE_WINDOW_MS = 15 * 60 * 1000;
+const REGISTER_RESPONSE = '회원가입 요청이 접수되었습니다. 관리자 승인 후 로그인할 수 있습니다.';
 
 type AuthUserWithTeamName = User & { team_name?: string };
+type LoginRateLimitKey = { hash: string; limit: number };
 
-async function ensureUserReportSettingColumns(db: D1Database): Promise<void> {
-  const columns = await db.prepare('PRAGMA table_info(users)').all<{ name: string }>();
-  const names = new Set((columns.results || []).map((col) => col.name));
-  if (!names.has('myauction_id')) {
-    await db.prepare("ALTER TABLE users ADD COLUMN myauction_id TEXT NOT NULL DEFAULT ''").run();
-  }
-  if (!names.has('myauction_pw')) {
-    await db.prepare("ALTER TABLE users ADD COLUMN myauction_pw TEXT NOT NULL DEFAULT ''").run();
-  }
-  if (!names.has('report_permission')) {
-    await db.prepare("ALTER TABLE users ADD COLUMN report_permission TEXT NOT NULL DEFAULT 'basic'").run();
-  }
+async function loginRateLimitKeys(c: { req: { header(name: string): string | undefined } }, email: string): Promise<LoginRateLimitKey[]> {
+  const ip = c.req.header('CF-Connecting-IP') || c.req.header('X-Forwarded-For')?.split(',')[0]?.trim() || 'unknown';
+  const [accountHash, ipHash] = await Promise.all([
+    hashResetSecret(`login-account:${email.trim().toLowerCase()}`),
+    hashResetSecret(`login-ip:${ip}`),
+  ]);
+  return [
+    { hash: accountHash, limit: LOGIN_FAILURE_LIMIT },
+    { hash: ipHash, limit: LOGIN_IP_FAILURE_LIMIT },
+  ];
+}
+
+async function loginLockedUntil(db: D1Database, keys: LoginRateLimitKey[], now: number): Promise<number> {
+  const rows = await db.prepare(`
+    SELECT locked_until FROM auth_login_rate_limits
+    WHERE identifier_hash IN (?, ?) AND locked_until > ?
+  `).bind(keys[0].hash, keys[1].hash, now).all<{ locked_until: number }>();
+  return Math.max(0, ...(rows.results || []).map((row) => Number(row.locked_until) || 0));
+}
+
+async function recordLoginFailure(db: D1Database, keys: LoginRateLimitKey[], now: number): Promise<number> {
+  const cutoff = now - LOGIN_FAILURE_WINDOW_MS;
+  const statements = keys.map((key) => db.prepare(`
+    INSERT INTO auth_login_rate_limits (identifier_hash, failure_count, locked_until, updated_at)
+    VALUES (?, 1, 0, ?)
+    ON CONFLICT(identifier_hash) DO UPDATE SET
+      failure_count = CASE
+        WHEN auth_login_rate_limits.updated_at < ? THEN 1
+        ELSE auth_login_rate_limits.failure_count + 1
+      END,
+      locked_until = CASE
+        WHEN (CASE
+          WHEN auth_login_rate_limits.updated_at < ? THEN 1
+          ELSE auth_login_rate_limits.failure_count + 1
+        END) >= ? THEN ?
+        ELSE auth_login_rate_limits.locked_until
+      END,
+      updated_at = excluded.updated_at
+  `).bind(key.hash, now, cutoff, cutoff, key.limit, now + LOGIN_LOCK_MS));
+  await db.batch(statements);
+  return loginLockedUntil(db, keys, now);
+}
+
+async function clearLoginAccountFailure(db: D1Database, key: LoginRateLimitKey): Promise<void> {
+  await db.prepare('DELETE FROM auth_login_rate_limits WHERE identifier_hash = ?')
+    .bind(key.hash).run();
 }
 
 // POST /api/auth/register
@@ -53,18 +94,21 @@ auth.post('/register', async (c) => {
 
   const db = c.env.DB;
 
-  const existing = await db.prepare('SELECT id FROM users WHERE email = ?').bind(email).first();
-  if (existing) return c.json({ error: '이미 등록된 이메일입니다.' }, 409);
-
   const id = crypto.randomUUID();
   const password_hash = await hashPassword(password);
 
-  await db.prepare(
-    'INSERT INTO users (id, email, password_hash, name, phone, role, branch, department, login_type, approved, hire_date) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
-  ).bind(id, email, password_hash, name, phone, 'member', normalizeBranchName(branch), '', login_type || 'employee', 0, '2026-03-01').run();
+  const existing = await db.prepare('SELECT id FROM users WHERE email = ?').bind(email).first();
+  if (existing) return c.json({ message: REGISTER_RESPONSE }, 201);
 
-  const typeLabel = login_type === 'freelancer' ? '프리랜서' : '일반';
-  return c.json({ message: `${typeLabel} 회원가입이 완료되었습니다. 관리자 승인 후 로그인할 수 있습니다.` }, 201);
+  try {
+    await db.prepare(
+      'INSERT INTO users (id, email, password_hash, name, phone, role, branch, department, login_type, approved, hire_date) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+    ).bind(id, email, password_hash, name, phone, 'member', normalizeBranchName(branch), '', login_type || 'employee', 0, '2026-03-01').run();
+  } catch (error) {
+    if (!/unique|users\.email/i.test(String(error))) throw error;
+  }
+
+  return c.json({ message: REGISTER_RESPONSE }, 201);
 });
 
 // POST /api/auth/login
@@ -74,25 +118,40 @@ auth.post('/login', async (c) => {
 
   const db = c.env.DB;
   await ensurePasswordSecuritySchema(db);
+  const now = Date.now();
+  const rateLimitKeys = await loginRateLimitKeys(c, email);
+  const lockedUntil = await loginLockedUntil(db, rateLimitKeys, now);
+  if (lockedUntil > now) {
+    c.header('Retry-After', String(Math.max(1, Math.ceil((lockedUntil - now) / 1000))));
+    return c.json({ error: '로그인 시도가 너무 많습니다. 잠시 후 다시 시도해주세요.' }, 429);
+  }
   const user = await db.prepare(`
     SELECT u.*, COALESCE(t.name, '') AS team_name
     FROM users u
     LEFT JOIN teams t ON t.id = u.team_id
     WHERE u.email = ?
   `).bind(email).first<AuthUserWithTeamName>();
-  if (!user) return c.json({ error: '이메일 또는 비밀번호가 올바르지 않습니다.' }, 401);
+  const valid = user ? await verifyPassword(password, user.password_hash) : false;
+  if (!user || !valid) {
+    const nextLockedUntil = await recordLoginFailure(db, rateLimitKeys, now);
+    if (nextLockedUntil > now) {
+      c.header('Retry-After', String(Math.ceil((nextLockedUntil - now) / 1000)));
+      return c.json({ error: '로그인 시도가 너무 많습니다. 잠시 후 다시 시도해주세요.' }, 429);
+    }
+    return c.json({ error: '이메일 또는 비밀번호가 올바르지 않습니다.' }, 401);
+  }
 
-  const valid = await verifyPassword(password, user.password_hash);
-  if (!valid) return c.json({ error: '이메일 또는 비밀번호가 올바르지 않습니다.' }, 401);
+  await clearLoginAccountFailure(db, rateLimitKeys[0]);
+
+  if (passwordNeedsRehash(user.password_hash)) {
+    return c.json({
+      error: '보안 강화를 위해 비밀번호 재설정이 필요합니다.',
+      code: 'password_reset_required',
+    }, 403);
+  }
 
   if (!user.approved) {
     return c.json({ error: '관리자 승인 대기 중입니다. 승인 후 로그인할 수 있습니다.' }, 403);
-  }
-
-  if (passwordNeedsRehash(user.password_hash)) {
-    const upgradedHash = await hashPassword(password);
-    await db.prepare("UPDATE users SET password_hash = ?, updated_at = datetime('now') WHERE id = ? AND password_hash = ?")
-      .bind(upgradedHash, user.id, user.password_hash).run();
   }
 
   // 로그인 타입 검증 (일반 ↔ 프리랜서 분리, master는 양쪽 모두 허용)
@@ -145,7 +204,7 @@ auth.get('/me', authMiddleware, async (c) => {
   }
 
   const db = c.env.DB;
-  await ensureUserReportSettingColumns(db);
+  await ensureUserProfileSchema(db);
   const user = await db.prepare(`
     SELECT u.id, u.email, u.name, u.phone, u.role, u.team_id, COALESCE(t.name, '') AS team_name,
       u.branch, u.department, u.position_title, u.saved_signature, u.login_type, u.created_at,

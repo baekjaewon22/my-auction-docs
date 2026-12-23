@@ -90,16 +90,48 @@ function frameAncestorsCsp(env: Env): string {
   return `frame-ancestors ${allowedFrameAncestors(env).join(' ')};`;
 }
 
+function contentSecurityPolicy(env: Env): string {
+  const base = [
+    "default-src 'self'",
+    "script-src 'self' https://accounts.google.com",
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data: blob: https:",
+    "font-src 'self' data:",
+    "connect-src 'self' https://accounts.google.com https://www.googleapis.com https://*.googleapis.com",
+    "frame-src 'self' blob: https://accounts.google.com https://drive.google.com https://auction-planner.kr",
+    "worker-src 'self' blob:",
+    "object-src 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+  ].join('; ') + ';';
+  return appendFrameAncestorsDirective(base, frameAncestorsCsp(env));
+}
+
+function corsAllowedOrigins(c: { env: Env; req: { url: string } }): string[] {
+  const configured = String((c.env as any).CORS_ALLOWED_ORIGINS || '').split(/\s+/).filter(Boolean);
+  const dev = c.env.ENVIRONMENT === 'production' ? [] : DEV_FRAME_ANCESTORS;
+  return uniqueValues([new URL(c.req.url).origin, ...dev, ...configured]);
+}
+
 // Google Identity Services 팝업이 window.closed 등을 체크할 수 있도록 COOP 완화
 app.use('*', async (c, next) => {
   await next();
   c.header('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
-  const existingCsp = c.res.headers.get('Content-Security-Policy') || '';
-  c.header('Content-Security-Policy', appendFrameAncestorsDirective(existingCsp, frameAncestorsCsp(c.env)));
+  c.header('Content-Security-Policy', contentSecurityPolicy(c.env));
+  c.header('X-Content-Type-Options', 'nosniff');
+  c.header('Referrer-Policy', 'strict-origin-when-cross-origin');
+  if (c.env.ENVIRONMENT === 'production') {
+    c.header('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  }
   c.header('X-Embed-Allowed-Pages', EMBED_PAGES.join(','));
 });
 
-app.use('/api/*', cors());
+app.use('/api/*', cors({
+  origin: (origin, c) => corsAllowedOrigins(c).includes(origin) ? origin : '',
+  allowHeaders: ['Content-Type', 'Authorization', 'X-Service-Token', 'X-AFO-Device-Key', 'X-Requested-With'],
+  allowMethods: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+  credentials: true,
+}));
 
 // Deploying Worker code does not apply D1 migrations automatically. Ensure the
 // receipt template and its storage tables exist before the generic template UI
@@ -115,8 +147,10 @@ app.use('/api/*', async (c, next) => {
 
 // Global error handler - always return JSON
 app.onError((err, c) => {
-  console.error('API Error:', err.message, err.stack);
-  return c.json({ error: err.message || '서버 오류가 발생했습니다.' }, 500);
+  const requestId = c.req.header('X-Request-Id') || crypto.randomUUID();
+  console.error('API Error:', { requestId, path: c.req.path, message: err.message, stack: err.stack });
+  c.header('X-Request-Id', requestId);
+  return c.json({ error: '서버 오류가 발생했습니다.', request_id: requestId }, 500);
 });
 
 // API Routes
@@ -368,23 +402,13 @@ app.get('/api/embed/config', (c) => c.json({
 }));
 
 // Slack 총무 체크리스트 테스트 발송. SLACK_ACCOUNTING_TEST_TOKEN secret과 query token이 일치해야 실행된다.
-app.post('/api/_test-slack-sales-proxy', async c => {
-  const expected = String((c.env as any).SLACK_PROXY_TEST_TOKEN || '').trim();
-  if (!expected || c.req.header('Authorization') !== `Bearer ${expected}`) return c.json({ error: '권한 없음' }, 403);
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(expected));
-  const requestId = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+app.post('/api/_test-slack-sales-proxy', authMiddleware, requireHumanMaster(), async c => {
+  const requestId = crypto.randomUUID();
   const { sendSalesProxySlackTest } = await import('./lib/sales-proxy-slack');
   return c.json(await sendSalesProxySlackTest(c.env as any, requestId));
 });
 
-app.post('/api/_test-slack-accounting-checklist', async (c) => {
-  const token = c.req.query('token') || '';
-  const expectedTokens = [
-    (c.env as any).SLACK_ACCOUNTING_MANUAL_TOKEN,
-    (c.env as any).SLACK_ACCOUNTING_TEST_TOKEN,
-  ].map((value) => String(value || '').trim()).filter(Boolean);
-  if (!expectedTokens.includes(token)) return c.json({ error: '권한 없음' }, 403);
-
+app.post('/api/_test-slack-accounting-checklist', authMiddleware, requireHumanMaster(), async (c) => {
   const {
     accountingSlackSlotForManual,
     sendAccountingSlackChecklist,
@@ -403,14 +427,7 @@ app.post('/api/_test-slack-accounting-checklist', async (c) => {
   return c.json({ success: true, ...result });
 });
 
-app.post('/api/_test-slack-room-reservation', async (c) => {
-  const token = c.req.query('token') || '';
-  const expectedTokens = [
-    (c.env as any).SLACK_ACCOUNTING_MANUAL_TOKEN,
-    (c.env as any).SLACK_ACCOUNTING_TEST_TOKEN,
-  ].map((value) => String(value || '').trim()).filter(Boolean);
-  if (!expectedTokens.includes(token)) return c.json({ error: '권한 없음' }, 403);
-
+app.post('/api/_test-slack-room-reservation', authMiddleware, requireHumanMaster(), async (c) => {
   try {
     const { sendRoomReservationSlackTest } = await import('./lib/room-reservation-slack');
     const result = await sendRoomReservationSlackTest(c.env as any);
@@ -421,11 +438,7 @@ app.post('/api/_test-slack-room-reservation', async (c) => {
 });
 
 // 법률지원/명도견적 알림톡 수동 재발송. ALIMTALK_MANUAL_TOKEN secret과 query token이 일치해야 실행된다.
-app.post('/api/_manual-community-alimtalk-resend', async (c) => {
-  const token = c.req.query('token') || '';
-  const expected = String((c.env as any).ALIMTALK_MANUAL_TOKEN || '').trim();
-  if (!expected || token !== expected) return c.json({ error: '권한 없음' }, 403);
-
+app.post('/api/_manual-community-alimtalk-resend', authMiddleware, requireHumanMaster(), async (c) => {
   const db = c.env.DB;
   const noteId = c.req.query('note_id') || '';
   const category = c.req.query('category') || 'legal_support';
@@ -453,11 +466,7 @@ app.post('/api/_manual-community-alimtalk-resend', async (c) => {
 });
 
 // 알림톡 최종 도착 상태 수동 갱신. ALIMTALK_MANUAL_TOKEN secret과 query token이 일치해야 실행된다.
-app.post('/api/_manual-alimtalk-refresh-status', async (c) => {
-  const token = c.req.query('token') || '';
-  const expected = String((c.env as any).ALIMTALK_MANUAL_TOKEN || '').trim();
-  if (!expected || token !== expected) return c.json({ error: '권한 없음' }, 403);
-
+app.post('/api/_manual-alimtalk-refresh-status', authMiddleware, requireHumanMaster(), async (c) => {
   const limit = Math.min(parseInt(c.req.query('limit') || '50', 10) || 50, 200);
   const { refreshRecentAlimtalkDeliveryStatuses } = await import('./alimtalk');
   const result = await refreshRecentAlimtalkDeliveryStatuses(c.env as any, c.env.DB, limit);
@@ -465,11 +474,7 @@ app.post('/api/_manual-alimtalk-refresh-status', async (c) => {
 });
 
 // NCP에 실제 등록된 알림톡 템플릿 조회. 템플릿 코드 불일치 진단용.
-app.get('/api/_manual-alimtalk-templates', async (c) => {
-  const token = c.req.query('token') || '';
-  const expected = String((c.env as any).ALIMTALK_MANUAL_TOKEN || '').trim();
-  if (!expected || token !== expected) return c.json({ error: '권한 없음' }, 403);
-
+app.get('/api/_manual-alimtalk-templates', authMiddleware, requireHumanMaster(), async (c) => {
   const code = c.req.query('code') || undefined;
   const { listAlimtalkTemplates } = await import('./alimtalk');
   const templates = await listAlimtalkTemplates(c.env as any, code);
@@ -478,7 +483,10 @@ app.get('/api/_manual-alimtalk-templates', async (c) => {
 
 // 모든 알림톡 템플릿 실발송 점검 — 활성 사람 마스터만 허용한다.
 app.post('/api/_test-alimtalk-all', authMiddleware, requireHumanMaster(), async (c) => {
-  const targetPhone = c.req.query('phone') || '01029440141';
+  const targetPhone = String(c.req.query('phone') || '').replace(/\D/g, '');
+  if (!/^01\d{8,9}$/.test(targetPhone)) {
+    return c.json({ error: '테스트 수신 전화번호를 명시해주세요.' }, 400);
+  }
 
   const LINK = 'https://my-docs.kr/dashboard';
   const sampleVars: Record<string, Record<string, string>> = {

@@ -1,6 +1,6 @@
 import { SalesProxyFields, SalesProxyEditor, type ProxyForm } from '../components/SalesProxyFields';
 import { validateSalesProxy, PROXY_UNDECIDED_WARNING } from '../../shared/sales-proxy';
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { api, setSourcePage } from '../api';
 import { useAuthStore } from '../store';
@@ -566,9 +566,12 @@ export default function Sales() {
     if (selectedIds.size === 0) return;
     if (!confirm(`${selectedIds.size}건을 삭제하시겠습니까?`)) return;
     try {
-      for (const id of selectedIds) await api.sales.delete(id);
-      setSelectedIds(new Set());
-      load();
+      const result = await api.sales.bulkDelete([...selectedIds]);
+      setSelectedIds(new Set(result.failures.map((failure) => failure.id)));
+      await load(true);
+      if (result.failures.length > 0) {
+        alert(`${result.deleted_count}건 삭제, ${result.failures.length}건 실패\n${result.failures[0].error}`);
+      }
     } catch (err: any) { alert(err.message); }
   };
 
@@ -621,6 +624,7 @@ export default function Sales() {
   const [activityBranch, setActivityBranch] = useState('');
   const [activityUser, setActivityUser] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
+  const deferredSearchQuery = useDeferredValue(searchQuery);
   const [selectedClient, setSelectedClient] = useState<string | null>(null);
   const [activityPage, setActivityPage] = useState(0);
   const ACTIVITY_PAGE_SIZE = 20;
@@ -716,45 +720,35 @@ export default function Sales() {
     if (!silent) setLoading(true);
     setLoadError('');
     try {
-      const salesRes = await api.sales.list({ month: filterMonth, month_end: filterMonthEnd || undefined, user_id: filterUser || undefined });
+      setRankingError('');
+      const selectedRankingPeriod = rankingPeriods[rankingPeriodIdx] || rankingPeriods[rankingPeriods.length - 1];
+      const startMonth = rankingYearly ? `${rankingYear}-01` : selectedRankingPeriod.startMonth;
+      const endMonth = rankingYearly ? `${rankingYear}-12` : selectedRankingPeriod.endMonth;
+      const [salesRes, memoRes, depositRes, memberRes, rankingRes] = await Promise.all([
+        api.sales.list({ month: filterMonth, month_end: filterMonthEnd || undefined, user_id: filterUser || undefined }),
+        (isAccountant || isMaster) ? api.sales.memos({ related_type: 'sales' }).catch(() => null) : Promise.resolve(null),
+        api.sales.deposits().catch(() => null),
+        showUserFilter ? api.journal.members().catch(() => null) : Promise.resolve(null),
+        api.sales.ranking(startMonth, endMonth).catch(() => null),
+      ]);
       // 지출(direction='expense', 예: 경매스케줄 대리입찰 비용)은 매출이 아니므로 업무성과에서 제외한다. 회계장부 지출에서 관리.
       setRecords(salesRes.records.filter(isSalesIncomeRecord).map(normalizeSalesRecognition) as SalesRecord[]);
       // 총무급이면 총무메모 맵 로드 (row hover 팝업용)
-      if (isAccountant || isMaster) {
-        try {
-          const mRes = await api.sales.memos({ related_type: 'sales' });
-          const map: Record<string, string> = {};
-          (mRes.memos || []).forEach((m: any) => { if (m.related_id && m.content) map[m.related_id] = m.content; });
-          setAdminMemosMap(map);
-        } catch { /* */ }
+      if (memoRes) {
+        const map: Record<string, string> = {};
+        (memoRes.memos || []).forEach((m: any) => { if (m.related_id && m.content) map[m.related_id] = m.content; });
+        setAdminMemosMap(map);
       }
       // 입금등록: 모든 담당자가 볼 수 있어야 함 (본인이 claim 가능하도록)
-      try {
-        const depRes = await api.sales.deposits();
-        setDeposits(depRes.deposits || []);
-      } catch { /* */ }
+      if (depositRes) setDeposits(depositRes.deposits || []);
       if (showUserFilter) {
-        try {
-          const memRes = await api.journal.members();
-          setMembers(memRes.members || []);
-        } catch {
-          // 프리랜서에게 제한된 일지 보조 조회가 업무성과 본문 오류로 표시되지 않게 한다.
-          setMembers([]);
-        }
+        // 프리랜서에게 제한된 일지 보조 조회가 업무성과 본문 오류로 표시되지 않게 한다.
+        setMembers(memberRes?.members || []);
       }
       // 랭킹 집계: 전 직원 열람 가능 (개인 레코드 노출 아님)
-      try {
-        setRankingError('');
-        const selectedRankingPeriod = rankingPeriods[rankingPeriodIdx] || rankingPeriods[rankingPeriods.length - 1];
-        const startMonth = rankingYearly
-          ? `${rankingYear}-01`
-          : selectedRankingPeriod.startMonth;
-        const endMonth = rankingYearly
-          ? `${rankingYear}-12`
-          : selectedRankingPeriod.endMonth;
-        const rk = await api.sales.ranking(startMonth, endMonth);
-        setRankingData(rk.ranking || []);
-      } catch {
+      if (rankingRes) {
+        setRankingData(rankingRes.ranking || []);
+      } else {
         setRankingData([]);
         setRankingError('계약 랭킹을 불러오지 못했습니다.');
       }
@@ -1017,9 +1011,15 @@ export default function Sales() {
   const [allRecords, setAllRecords] = useState<SalesRecord[]>([]);
   const loadActivity = async (userId?: string) => {
     try {
+      const activityToMonth = new Date(Date.now() + 9 * 60 * 60 * 1000).toISOString().slice(0, 7);
+      const activityFromMonth = `${Number(activityToMonth.slice(0, 4)) - 2}-${activityToMonth.slice(5, 7)}`;
       const [jRes, sRes] = await Promise.all([
-        api.journal.list({ range: 'all' }),
-        api.sales.list({ user_id: userId || undefined }),
+        api.journal.list({ from: `${activityFromMonth}-01`, to: `${activityToMonth}-31` }),
+        api.sales.list({
+          user_id: userId || undefined,
+          month: activityFromMonth,
+          month_end: activityToMonth,
+        }),
       ]);
       setActivityEntries(jRes.entries);
       setAllRecords(sRes.records.filter(isSalesIncomeRecord).map(normalizeSalesRecognition) as SalesRecord[]);
@@ -1519,7 +1519,7 @@ export default function Sales() {
         if (activityBranch) { userSales = userSales.filter(r => sameBranchName(r.branch, activityBranch)); userJournals = userJournals.filter(e => sameBranchName(e.branch, activityBranch)); }
         if (activityUser) { userSales = userSales.filter(r => r.user_id === activityUser); userJournals = userJournals.filter(e => e.user_id === activityUser); }
         // 검색 필터
-        const sq = searchQuery.toLowerCase();
+        const sq = deferredSearchQuery.toLowerCase();
         const clientList = [...new Set(userSales.map(r => r.client_name).filter(Boolean))]
           .filter(name => !sq || name.toLowerCase().includes(sq) || userSales.some(r => r.client_name === name && (r.user_name || '').toLowerCase().includes(sq)))
           .map(name => {
@@ -1681,8 +1681,8 @@ export default function Sales() {
         const filtered = scopedCases.filter((r: any) => {
           if (filterUser && r.consultant_user_id !== filterUser) return false;
           if (filterBranch && !sameBranchName(r.consultant_branch, filterBranch)) return false;
-          if (searchQuery) {
-            const q = searchQuery.toLowerCase();
+          if (deferredSearchQuery) {
+            const q = deferredSearchQuery.toLowerCase();
             const hay = `${r.consultant_name || ''} ${r.client_name || ''} ${r.manager_name || ''} ${r.external_id || ''}`.toLowerCase();
             if (!hay.includes(q)) return false;
           }
@@ -2526,8 +2526,8 @@ export default function Sales() {
           </thead>
           <tbody>
             {[...branchRecords].filter(r => {
-              if (!searchQuery) return true;
-              const q = searchQuery.toLowerCase();
+              if (!deferredSearchQuery) return true;
+              const q = deferredSearchQuery.toLowerCase();
               const qDigits = q.replace(/\D/g, '');
               const phoneDigits = (r.client_phone || '').replace(/\D/g, '');
               return (r.client_name || '').toLowerCase().includes(q)
@@ -2601,7 +2601,7 @@ export default function Sales() {
                         <span style={{ color: '#188038', fontSize: '0.75rem', fontWeight: 600 }}>등록</span>
                         {(isAccountant || isMaster) && (
                           <div><button style={{ fontSize: '0.55rem', color: '#9aa0a6', background: 'none', border: 'none', cursor: 'pointer', textDecoration: 'underline' }}
-                            onClick={(e) => { e.preventDefault(); if (confirm(`${getDocLabel(r.type)} 제출 상태를 취소하시겠습니까?`)) api.sales.contractCheck(r.id, { contract_submitted: 0, contract_not_submitted: 0, contract_not_reason: '', contract_not_approved: 0 }).then(() => load(true)); }}>취소</button></div>
+                            onClick={(e) => { e.preventDefault(); if (confirm(`${getDocLabel(r.type)} 제출 상태를 취소하시겠습니까?`)) Promise.all([api.sales.contractNotApprove(r.id, 0), api.sales.contractCheck(r.id, { contract_submitted: 0, contract_not_submitted: 0, contract_not_reason: '' })]).then(() => load(true)); }}>취소</button></div>
                         )}
                       </div>
                     ) : r.contract_submitted && !r.contract_not_approved ? (
@@ -2641,7 +2641,7 @@ export default function Sales() {
                         )}
                         {(isAccountant || isMaster) && (
                           <div><button style={{ fontSize: '0.55rem', color: '#9aa0a6', background: 'none', border: 'none', cursor: 'pointer', textDecoration: 'underline' }}
-                            onClick={(e) => { e.preventDefault(); if (confirm(`${getDocLabel(r.type)} 미제출 승인을 취소하시겠습니까?`)) api.sales.contractCheck(r.id, { contract_submitted: 0, contract_not_submitted: 0, contract_not_reason: '', contract_not_approved: 0 }).then(() => load(true)); }}>취소</button></div>
+                            onClick={(e) => { e.preventDefault(); if (confirm(`${getDocLabel(r.type)} 미제출 승인을 취소하시겠습니까?`)) Promise.all([api.sales.contractNotApprove(r.id, 0), api.sales.contractCheck(r.id, { contract_submitted: 0, contract_not_submitted: 0, contract_not_reason: '' })]).then(() => load(true)); }}>취소</button></div>
                         )}
                       </div>
                     ) : r.contract_not_submitted ? (
@@ -2839,8 +2839,8 @@ export default function Sales() {
       <div className="sales-mobile-cards">
         {(() => {
           const sorted = [...branchRecords].filter(r => {
-            if (!searchQuery) return true;
-            const q = searchQuery.toLowerCase();
+            if (!deferredSearchQuery) return true;
+            const q = deferredSearchQuery.toLowerCase();
             const qDigits = q.replace(/\D/g, '');
             const phoneDigits = (r.client_phone || '').replace(/\D/g, '');
             return (r.client_name || '').toLowerCase().includes(q)

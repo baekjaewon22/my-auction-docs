@@ -630,10 +630,12 @@ export const api = {
     update: (id: string, data: {
       name?: string;
       password?: string;
+      current_password?: string;
       phone?: string;
       branch?: string;
       department?: string;
       position_title?: string;
+      api_key?: string;
       myauction_id?: string;
       myauction_pw?: string;
       report_permission?: 'basic' | 'special';
@@ -1104,7 +1106,7 @@ export const api = {
     pendingCount: () => request<{ count: number }>('/commissions/pending-count'),
     myPending: () => request<{ commissions: any[] }>('/commissions/my-pending'),
     complete: (id: string) => request('/commissions/' + id + '/complete', { method: 'POST' }),
-    create: (data: { journal_entry_id: string; user_id: string; user_name: string; client_name: string; case_no: string; win_price: string }) =>
+    create: (data: { journal_entry_id: string }) =>
       request('/commissions', { method: 'POST', body: JSON.stringify(data) }),
     deleteByEntry: (entryId: string) => request('/commissions/by-entry/' + entryId, { method: 'DELETE' }),
   },
@@ -1244,6 +1246,14 @@ export const api = {
       request<{ success: boolean; id: string; type: '낙찰' }>('/sales/' + id + '/convert-to-winning', { method: 'PUT', body: JSON.stringify(data) }),
     delete: (id: string) =>
       request('/sales/' + id, { method: 'DELETE' }),
+    bulkDelete: (ids: string[]) =>
+      request<{
+        success: boolean;
+        requested_count: number;
+        deleted_count: number;
+        deleted_ids: string[];
+        failures: Array<{ id: string; status: number; error: string; payroll_period?: string }>;
+      }>('/sales/bulk-delete', { method: 'POST', body: JSON.stringify({ ids }) }),
     deleteByEntry: (entryId: string) =>
       request('/sales/by-entry/' + entryId, { method: 'DELETE' }),
     updatePaymentMethod: (id: string, payment_method: string) =>
@@ -1321,10 +1331,10 @@ export const api = {
       request('/sales/deposits/' + id, { method: 'DELETE' }),
     createAccountingEntry: (data: { amount: number; content: string; date: string; assignee_id: string; direction?: string; payment_method?: string }) =>
       request<{ success: boolean; id: string }>('/sales/accounting-entry', { method: 'POST', body: JSON.stringify(data) }),
-    contractCheck: (id: string, data: { contract_submitted?: number; contract_not_submitted?: number; contract_not_reason?: string; contract_not_approved?: number }) =>
+    contractCheck: (id: string, data: { contract_submitted?: number; contract_not_submitted?: number; contract_not_reason?: string }) =>
       request('/sales/' + id + '/contract-check', { method: 'PUT', body: JSON.stringify(data) }),
-    contractNotApprove: (id: string) =>
-      request('/sales/' + id + '/contract-not-approve', { method: 'PUT' }),
+    contractNotApprove: (id: string, approved = 1) =>
+      request('/sales/' + id + '/contract-not-approve', { method: 'PUT', body: JSON.stringify({ approved }) }),
     bulkImport: (records: any[]) =>
       request<{ success: boolean; count: number }>('/sales/bulk-import', { method: 'POST', body: JSON.stringify({ records }) }),
     // 활동 내역 (master, accountant) — source_page='sales'|'accounting' 으로 페이지별 필터
@@ -1825,10 +1835,12 @@ export const api = {
       request<{ holidays: Array<{ holiday_date: string }> }>('/journal/holidays?year=' + encodeURIComponent(year)),
     members: () =>
       request<{ members: { id: string; name: string; role: string; branch: string; department: string; position_title?: string; login_type?: string }[] }>('/journal/members'),
-    list: (params?: { date?: string; range?: string }) => {
+    list: (params?: { date?: string; range?: string; from?: string; to?: string }) => {
       const q = new URLSearchParams();
       if (params?.date) q.set('date', params.date);
       if (params?.range) q.set('range', params.range);
+      if (params?.from) q.set('from', params.from);
+      if (params?.to) q.set('to', params.to);
       const qs = q.toString();
       return request<{ entries: import('./journal/types').JournalEntry[] }>('/journal' + (qs ? '?' + qs : ''));
     },

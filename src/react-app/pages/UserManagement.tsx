@@ -12,6 +12,7 @@ import { normalizeBranchName, sameBranchName } from '../lib/branchAliases';
 import { useDepartments } from '../hooks/useDepartments';
 import { MIN_PASSWORD_LENGTH } from '../../shared/password-security';
 import { canAccountantOffboardRole } from '../../shared/user-offboarding-access';
+import { userRoleLevel } from '../../shared/user-privilege-security';
 import {
   canConvertEmployeeRoleToFreelancer,
   freelancerConversionBlockers,
@@ -82,8 +83,7 @@ export default function UserManagement() {
   const [alimBranches, setAlimBranches] = useState<Set<string>>(new Set());
   const ALIM_BRANCHES = ['의정부본사', '서초지사', '대전지사', '부산지사'];
 
-  const hierarchy: Record<string, number> = { master: 1, ceo: 2, cc_ref: 2, admin: 3, accountant: 3, accountant_asst: 4, manager: 4, member: 5 };
-  const myLevel = hierarchy[currentUser?.role || ''] || 99;
+  const myLevel = userRoleLevel(currentUser?.role || '');
   const canManagePending = ['master', 'ceo', 'cc_ref', 'admin', 'accountant'].includes(currentUser?.role || '');
   // 회계 정보 편집 가능한 역할
   const canEditAccounting = ['master', 'ceo', 'accountant', 'accountant_asst'].includes(currentUser?.role || '');
@@ -119,7 +119,7 @@ export default function UserManagement() {
     if (currentUser?.role === 'master') return ROLE_OPTS;
     if (currentUser?.role === 'ceo' || currentUser?.role === 'cc_ref') return ROLE_OPTS.filter((r) => ['cc_ref', 'admin', 'accountant', 'accountant_asst', 'manager', 'member', 'resigned'].includes(r.value));
     if (currentUser?.role === 'admin') return ROLE_OPTS.filter((r) => ['manager', 'member', 'resigned'].includes(r.value));
-    if (currentUser?.role === 'accountant') return ROLE_OPTS.filter((r) => r.value === 'resigned');
+    if (currentUser?.role === 'accountant') return ROLE_OPTS.filter((r) => userRoleLevel(r.value) > myLevel);
     return [];
   };
   const availableRoles = getAvailableRoles();
@@ -222,7 +222,11 @@ export default function UserManagement() {
   };
 
   const handlePasswordReset = async () => {
-    if (!selectedUser || !isAdminPlus || selectedUser.id === currentUser?.id) return;
+    const canResetPassword = !!selectedUser && !!currentUser
+      && ['master', 'accountant'].includes(currentUser.role)
+      && selectedUser.id !== currentUser.id
+      && userRoleLevel(selectedUser.role) > userRoleLevel(currentUser.role);
+    if (!canResetPassword) return;
     const nextPassword = resetPasswordInput.trim();
     if (nextPassword.length < MIN_PASSWORD_LENGTH) {
       alert(`임시 비밀번호는 ${MIN_PASSWORD_LENGTH}자 이상으로 입력하세요.`);
@@ -508,6 +512,10 @@ export default function UserManagement() {
   const canArchiveUsers = isAdminPlus || currentUser?.role === 'accountant';
   const canEditPositionTitle = isAdminPlus || currentUser?.role === 'accountant';
   const canEditResignedDate = isAdminPlus || currentUser?.role === 'accountant';
+  const canResetSelectedPassword = !!selectedUser && !!currentUser
+    && ['master', 'accountant'].includes(currentUser.role)
+    && selectedUser.id !== currentUser.id
+    && userRoleLevel(selectedUser.role) > userRoleLevel(currentUser.role);
 
   const calculatedStandardSales = Math.round((Number(salaryInput) || 0) * 1.3 * 4);
 
@@ -598,7 +606,7 @@ export default function UserManagement() {
               )}
             </div>
           </div>
-          {isAdminPlus && selectedUser.id !== currentUser?.id && (
+          {canResetSelectedPassword && (
             <div style={{ marginTop: 20, paddingTop: 16, borderTop: '1px solid #e8eaed' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10, fontWeight: 700, color: '#1a1a2e' }}>
                 <KeyRound size={16} /> 비밀번호 초기화
@@ -1099,13 +1107,16 @@ export default function UserManagement() {
               }).map((u) => {
                 const isSameBranch = currentUser?.role !== 'admin' || sameBranchName(u.branch, currentUser?.branch);
                 const canEdit = availableRoles.length > 0 && u.id !== currentUser?.id && isSameBranch;
-                const targetLevel = hierarchy[u.role] || 99;
+                const targetLevel = userRoleLevel(u.role);
                 const isHigher = targetLevel < myLevel || (targetLevel === myLevel && u.role !== 'cc_ref');
-                const isAccountantRestrictedTarget = currentUser?.role === 'accountant' && ['master', 'ceo', 'cc_ref', 'admin', 'accountant', 'accountant_asst'].includes(u.role as string);
+                const accountantCanEditLower = currentUser?.role === 'accountant' && targetLevel > myLevel;
+                const isAccountantRestrictedTarget = currentUser?.role === 'accountant' && !accountantCanEditLower;
                 const canDel = canArchiveUsers && canEdit && !isHigher
                   && (currentUser?.role !== 'accountant' || canAccountantOffboardRole(u.role));
                 const canChangeRole = canEdit && !isHigher && !isAccountantRestrictedTarget;
                 const canChangePosition = canEditPositionTitle && u.id !== currentUser?.id && !isAccountantRestrictedTarget;
+                const canChangeOrganization = (isAdminPlus && u.id !== currentUser?.id && isSameBranch)
+                  || (accountantCanEditLower && u.id !== currentUser?.id);
                 return (
                   <tr key={u.id} onClick={() => handleSelectUser(u)} className="clickable-row" style={{ cursor: 'pointer' }}>
                     <td><strong>{u.name}</strong>{(u as any).login_type === 'freelancer' && <span style={{ marginLeft: 6, fontSize: '0.65rem', background: '#7b1fa2', color: '#fff', padding: '1px 6px', borderRadius: 8 }}>프리랜서</span>}</td>
@@ -1131,7 +1142,7 @@ export default function UserManagement() {
                       )}
                     </td>
                     <td onClick={(e) => e.stopPropagation()}>
-                      {isAdminPlus && u.id !== currentUser?.id ? (
+                      {canChangeOrganization ? (
                         <Select size="sm" options={BRANCH_OPTS}
                           value={BRANCH_OPTS.find((o) => o.value === u.branch) || null}
                           onChange={(o: any) => handleProfileChange(u.id, { branch: o?.value || '' })}
@@ -1141,7 +1152,7 @@ export default function UserManagement() {
                       )}
                     </td>
                     <td onClick={(e) => e.stopPropagation()}>
-                      {isAdminPlus && u.id !== currentUser?.id ? (
+                      {canChangeOrganization ? (
                         <Select size="sm" options={DEPT_OPTS}
                           value={DEPT_OPTS.find((o) => o.value === u.department) || null}
                           onChange={(o: any) => handleProfileChange(u.id, { department: o?.value || '' })}

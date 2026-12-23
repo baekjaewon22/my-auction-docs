@@ -1,3 +1,5 @@
+import { ensureDatabaseTask } from './ensure-once.ts';
+
 const OBVIOUS_ARTICLE_TEXT_MOJIBAKE = [
   '\u00bd\u00c3\u00c0\u00e5', // CP949 "\uc2dc\uc7a5" decoded as Latin-1-like text
   '\u00ba\u00ea\u00b8\u00ae\u00c7\u00ce', // CP949 "\ube0c\ub9ac\ud551" decoded byte-for-byte
@@ -138,7 +140,8 @@ type CleanupResult = {
 };
 
 export async function ensureArticlePdfTable(db: D1Database): Promise<void> {
-  await db.prepare(`
+  await ensureDatabaseTask(db, 'article-pdf-schema-v1', async () => {
+    await db.prepare(`
     CREATE TABLE IF NOT EXISTS article_pdf_uploads (
       id TEXT PRIMARY KEY,
       note_id TEXT NOT NULL,
@@ -154,10 +157,11 @@ export async function ensureArticlePdfTable(db: D1Database): Promise<void> {
       deleted_at TEXT,
       FOREIGN KEY (note_id) REFERENCES admin_notes(id) ON DELETE CASCADE
     )
-  `).run();
-  await db.prepare('CREATE INDEX IF NOT EXISTS idx_article_pdf_note ON article_pdf_uploads(note_id)').run();
-  await db.prepare('CREATE INDEX IF NOT EXISTS idx_article_pdf_expires ON article_pdf_uploads(expires_at, deleted_at)').run();
-  await db.prepare('CREATE INDEX IF NOT EXISTS idx_article_pdf_sha ON article_pdf_uploads(sha256)').run();
+    `).run();
+    await db.prepare('CREATE INDEX IF NOT EXISTS idx_article_pdf_note ON article_pdf_uploads(note_id)').run();
+    await db.prepare('CREATE INDEX IF NOT EXISTS idx_article_pdf_expires ON article_pdf_uploads(expires_at, deleted_at)').run();
+    await db.prepare('CREATE INDEX IF NOT EXISTS idx_article_pdf_sha ON article_pdf_uploads(sha256)').run();
+  });
 }
 
 export async function sha256Hex(input: ArrayBuffer): Promise<string> {

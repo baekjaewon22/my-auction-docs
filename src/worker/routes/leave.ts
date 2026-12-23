@@ -1,8 +1,8 @@
 import { Hono } from 'hono';
 import type { AuthEnv } from '../types.ts';
-import { authMiddleware, requireRole } from '../middleware/auth.ts';
+import { authMiddleware, requireHumanUser, requireRole } from '../middleware/auth.ts';
 import { sendAlimtalkByTemplate, APP_URL } from '../alimtalk.ts';
-import { isHeadOfficeBranch } from '../lib/branchAliases.ts';
+import { isHeadOfficeBranch, sameBranchName } from '../lib/branchAliases.ts';
 import { buildOrgApprovalChain } from '../lib/org-approval-chain.ts';
 import {
   countLeaveBusinessDays,
@@ -27,6 +27,12 @@ import {
   SUMMER_LEAVE_SPECIAL_USAGE_PERIOD_ERROR,
   SUMMER_LEAVE_USAGE_PERIOD_ERROR,
 } from '../../shared/summer-leave-policy.ts';
+import {
+  canAccountantAsstAccessTarget,
+  canViewLeaveFinancialFields,
+  shouldHideMasterAccount,
+} from '../../shared/sensitive-user-visibility.ts';
+import { ensureDatabaseTask } from '../lib/ensure-once.ts';
 
 const leave = new Hono<AuthEnv>();
 leave.use('*', authMiddleware);
@@ -44,6 +50,30 @@ leave.use('*', async (c, next) => {
 const HOURS_PER_DAY = 8;
 const HALF_DAY_PERIODS = new Set(['오전', '오후']);
 const leaveIndexBootstrapAttempted = new WeakSet<object>();
+
+type LeaveMutationTarget = { id: string; role: string; branch: string; department: string };
+
+async function loadLeaveMutationTarget(
+  db: D1Database,
+  actor: AuthEnv['Variables']['user'],
+  targetUserId: string,
+): Promise<LeaveMutationTarget | null> {
+  const target = await db.prepare(
+    'SELECT id, role, branch, department FROM users WHERE id = ? AND approved = 1'
+  ).bind(targetUserId).first<LeaveMutationTarget>();
+  if (!target) return null;
+  if (target.role === 'master' && actor.role !== 'master') return null;
+  if (actor.role === 'admin' && !isHeadOfficeBranch(actor.branch) && !sameBranchName(actor.branch, target.branch)) {
+    return null;
+  }
+  if (actor.role === 'accountant_asst' && !canAccountantAsstAccessTarget(target.role)) return null;
+  return target;
+}
+
+function validLeaveDayValue(value: unknown): boolean {
+  const numeric = Number(value);
+  return Number.isFinite(numeric) && numeric >= 0 && numeric <= 366;
+}
 
 function isUniqueConstraintError(err: unknown): boolean {
   const message = err instanceof Error ? err.message : String(err || '');
@@ -72,35 +102,39 @@ function normalizeLeaveType(type: string): '연차' | '반차' | '시간차' | '
 }
 
 async function ensureLeaveRequestSchema(db: D1Database): Promise<void> {
-  const columns = await db.prepare('PRAGMA table_info(leave_requests)').all<{ name: string }>();
-  const names = new Set((columns.results || []).map((c) => c.name));
-  if (!names.has('half_day_period')) {
-    await db.prepare("ALTER TABLE leave_requests ADD COLUMN half_day_period TEXT NOT NULL DEFAULT ''").run();
-  }
-  if (!names.has('first_approved_by')) {
-    await db.prepare("ALTER TABLE leave_requests ADD COLUMN first_approved_by TEXT NOT NULL DEFAULT ''").run();
-  }
-  if (!names.has('first_approved_at')) {
-    await db.prepare("ALTER TABLE leave_requests ADD COLUMN first_approved_at TEXT NOT NULL DEFAULT ''").run();
-  }
-  if (!names.has('request_group_id')) {
-    await db.prepare('ALTER TABLE leave_requests ADD COLUMN request_group_id TEXT').run();
-  }
-  if (!names.has('summer_request_year')) {
-    await db.prepare('ALTER TABLE leave_requests ADD COLUMN summer_request_year TEXT').run();
-  }
-  await ensureActiveLeaveRequestIndexes(db);
+  return ensureDatabaseTask(db, 'leave-request-schema-v1', async () => {
+    const columns = await db.prepare('PRAGMA table_info(leave_requests)').all<{ name: string }>();
+    const names = new Set((columns.results || []).map((c) => c.name));
+    if (!names.has('half_day_period')) {
+      await db.prepare("ALTER TABLE leave_requests ADD COLUMN half_day_period TEXT NOT NULL DEFAULT ''").run();
+    }
+    if (!names.has('first_approved_by')) {
+      await db.prepare("ALTER TABLE leave_requests ADD COLUMN first_approved_by TEXT NOT NULL DEFAULT ''").run();
+    }
+    if (!names.has('first_approved_at')) {
+      await db.prepare("ALTER TABLE leave_requests ADD COLUMN first_approved_at TEXT NOT NULL DEFAULT ''").run();
+    }
+    if (!names.has('request_group_id')) {
+      await db.prepare('ALTER TABLE leave_requests ADD COLUMN request_group_id TEXT').run();
+    }
+    if (!names.has('summer_request_year')) {
+      await db.prepare('ALTER TABLE leave_requests ADD COLUMN summer_request_year TEXT').run();
+    }
+    await ensureActiveLeaveRequestIndexes(db);
+  });
 }
 
 async function ensureAnnualLeaveSchema(db: D1Database): Promise<void> {
-  const columns = await db.prepare('PRAGMA table_info(annual_leave)').all<{ name: string }>();
-  const names = new Set((columns.results || []).map((c) => c.name));
-  if (!names.has('manual_total_adjust_days')) {
-    await db.prepare("ALTER TABLE annual_leave ADD COLUMN manual_total_adjust_days REAL NOT NULL DEFAULT 0").run();
-  }
-  if (!names.has('manual_used_adjust_days')) {
-    await db.prepare("ALTER TABLE annual_leave ADD COLUMN manual_used_adjust_days REAL NOT NULL DEFAULT 0").run();
-  }
+  return ensureDatabaseTask(db, 'annual-leave-schema-v1', async () => {
+    const columns = await db.prepare('PRAGMA table_info(annual_leave)').all<{ name: string }>();
+    const names = new Set((columns.results || []).map((c) => c.name));
+    if (!names.has('manual_total_adjust_days')) {
+      await db.prepare("ALTER TABLE annual_leave ADD COLUMN manual_total_adjust_days REAL NOT NULL DEFAULT 0").run();
+    }
+    if (!names.has('manual_used_adjust_days')) {
+      await db.prepare("ALTER TABLE annual_leave ADD COLUMN manual_used_adjust_days REAL NOT NULL DEFAULT 0").run();
+    }
+  });
 }
 
 function normalizeHalfDayPeriod(leaveType: string, value: unknown): '' | '오전' | '오후' {
@@ -277,20 +311,19 @@ type LeaveApprovalDecision = LeaveApprovalFlow & {
 
 async function getLeaveApprovalChainUsers(db: D1Database, requesterId: string): Promise<LeaveApprovalUser[]> {
   const chain = await buildOrgApprovalChain(db, requesterId);
-  const users: LeaveApprovalUser[] = [];
-  for (const approverId of chain) {
-    const approver = await db.prepare(`
-      SELECT id, name, role, phone
-      FROM users
-      WHERE id = ?
-        AND approved = 1
-      LIMIT 1
-    `).bind(approverId).first<LeaveApprovalUser>();
-    if (approver && LEAVE_APPROVER_ROLES.has(approver.role)) {
-      users.push({ ...approver, phone: approver.phone || '' });
-    }
-  }
-  return users;
+  if (chain.length === 0) return [];
+  const result = await db.prepare(`
+    SELECT id, name, role, phone
+    FROM users
+    WHERE approved = 1 AND id IN (${chain.map(() => '?').join(',')})
+  `).bind(...chain).all<LeaveApprovalUser>();
+  const byId = new Map((result.results || []).map((approver) => [approver.id, approver]));
+  return chain.flatMap((approverId) => {
+    const approver = byId.get(approverId);
+    return approver && LEAVE_APPROVER_ROLES.has(approver.role)
+      ? [{ ...approver, phone: approver.phone || '' }]
+      : [];
+  });
 }
 
 function pickLeaveFinalApprover(chainUsers: LeaveApprovalUser[]): LeaveApprovalUser | null {
@@ -764,14 +797,20 @@ leave.get('/holidays', async (c) => {
 });
 
 // ───── 특정 유저 연차 조회 (관리자+) ─────
-leave.get('/user/:userId', requireRole('master', 'ceo', 'admin', 'accountant', 'accountant_asst'), async (c) => {
-  const userId = c.req.param('userId');
+leave.get('/user/:userId', requireHumanUser(), requireRole('master', 'ceo', 'admin', 'accountant', 'accountant_asst'), async (c) => {
+  const userId = c.req.param('userId')!;
   const db = c.env.DB;
   const viewer = c.get('user');
 
-  const RESTRICTED_ROLES = ['master', 'ceo', 'cc_ref', 'admin', 'director', 'manager'];
-  const userInfoEarly = await db.prepare('SELECT role FROM users WHERE id = ?').bind(userId).first<any>();
-  if (viewer.role === 'accountant_asst' && userInfoEarly && RESTRICTED_ROLES.includes(userInfoEarly.role)) {
+  const userInfoEarly = await db.prepare('SELECT role, branch FROM users WHERE id = ?').bind(userId).first<any>();
+  if (!userInfoEarly) return c.json({ error: '사용자를 찾을 수 없습니다.' }, 404);
+  if (shouldHideMasterAccount(viewer) && userInfoEarly.role === 'master') {
+    return c.json({ error: '해당 직원의 연차 정보를 조회할 수 없습니다.' }, 403);
+  }
+  if (viewer.role === 'admin' && !sameBranchName(viewer.branch, userInfoEarly.branch)) {
+    return c.json({ error: '본인 지사 직원의 연차만 조회할 수 있습니다.' }, 403);
+  }
+  if (viewer.role === 'accountant_asst' && !canAccountantAsstAccessTarget(userInfoEarly.role)) {
     return c.json({ error: '해당 직원의 연차·급여 정보 열람 권한이 없습니다.' }, 403);
   }
 
@@ -798,6 +837,7 @@ leave.get('/user/:userId', requireRole('master', 'ceo', 'admin', 'accountant', '
   const refundAmount = calculateRefund(salary, display.total_remaining_hours);
   const months = getMonthsSinceHire(hireDate);
   const promotionAlert = months >= 6 && months < 12;
+  const canViewFinancials = canViewLeaveFinancialFields(viewer, userInfoEarly.role);
 
   return c.json({
     leave: {
@@ -805,8 +845,7 @@ leave.get('/user/:userId', requireRole('master', 'ceo', 'admin', 'accountant', '
       ...display,
       hire_date: hireDate,
       months_since_hire: months,
-      salary,
-      refund_amount: refundAmount,
+      ...(canViewFinancials ? { salary, refund_amount: refundAmount } : {}),
       entitlement,
       promotion_alert: promotionAlert,
     },
@@ -817,6 +856,10 @@ leave.get('/user/:userId', requireRole('master', 'ceo', 'admin', 'accountant', '
 leave.post('/init', requireRole('master', 'ceo', 'admin'), async (c) => {
   const { user_id, total_days } = await c.req.json<{ user_id: string; total_days: number }>();
   const db = c.env.DB;
+  if (!(await loadLeaveMutationTarget(db, c.get('user'), user_id))) {
+    return c.json({ error: '관할 지사의 직원만 연차를 초기화할 수 있습니다.' }, 403);
+  }
+  if (!validLeaveDayValue(total_days)) return c.json({ error: '총 연차일수가 올바르지 않습니다.' }, 400);
 
   const existing = await db.prepare('SELECT id FROM annual_leave WHERE user_id = ?').bind(user_id).first();
   if (existing) {
@@ -831,10 +874,19 @@ leave.post('/init', requireRole('master', 'ceo', 'admin'), async (c) => {
 
 // ───── 연차 수정 (관리자+) ─────
 leave.put('/:userId', requireRole('master', 'ceo', 'admin'), async (c) => {
-  const userId = c.req.param('userId');
+  const userId = c.req.param('userId')!;
   const body = await c.req.json<any>();
   const db = c.env.DB;
   await ensureAnnualLeaveSchema(db);
+
+  if (!(await loadLeaveMutationTarget(db, c.get('user'), userId))) {
+    return c.json({ error: '관할 지사의 직원만 연차를 수정할 수 있습니다.' }, 403);
+  }
+  for (const field of ['total_days', 'used_days', 'monthly_days', 'monthly_used'] as const) {
+    if (body[field] !== undefined && !validLeaveDayValue(body[field])) {
+      return c.json({ error: `${field} 값이 올바르지 않습니다.` }, 400);
+    }
+  }
 
   const existing = await db.prepare('SELECT * FROM annual_leave WHERE user_id = ?').bind(userId).first<any>();
   if (!existing) return c.json({ error: '연차 정보가 없습니다.' }, 404);
@@ -855,7 +907,7 @@ leave.put('/:userId', requireRole('master', 'ceo', 'admin'), async (c) => {
 
 // ───── 마스터 수동 보정: 이력/사유 없이 총 부여일수 또는 사용일수 보정 ─────
 leave.post('/:userId/adjust', requireRole('master'), async (c) => {
-  const userId = c.req.param('userId');
+  const userId = c.req.param('userId')!;
   const body = await c.req.json<{ field?: string; delta_days?: number }>();
   const db = c.env.DB;
   await ensureAnnualLeaveSchema(db);
@@ -918,7 +970,7 @@ leave.post('/deduct', requireRole('master', 'ceo', 'admin', 'manager'), async (c
 // leave_requests 이력 기반으로 used_days/monthly_used 자동 정합성 맞춤
 // 관리자가 데이터 어긋난 사용자 발견 시 한 번 호출하면 즉시 정정
 leave.post('/recalculate/:userId', requireRole('master', 'ceo', 'admin', 'accountant'), async (c) => {
-  const userId = c.req.param('userId');
+  const userId = c.req.param('userId')!;
   const db = c.env.DB;
   const before = await db.prepare('SELECT used_days, monthly_used FROM annual_leave WHERE user_id = ?').bind(userId).first<any>();
   if (!before) return c.json({ error: '연차 정보가 없습니다.' }, 404);
@@ -951,7 +1003,7 @@ leave.post('/recalculate-all', requireRole('master'), async (c) => {
 // entitlement(부여일/타입) + 사용량까지 모두 재계산
 // leave_type 잘못 잡혔거나 부여일이 입사일과 안 맞을 때 사용
 leave.post('/reinit/:userId', requireRole('master', 'ceo', 'admin', 'accountant'), async (c) => {
-  const userId = c.req.param('userId');
+  const userId = c.req.param('userId')!;
   const db = c.env.DB;
   const result = await reinitUserLeave(db, userId);
   if (!result) return c.json({ error: '사용자를 찾을 수 없습니다.' }, 404);
@@ -1583,19 +1635,13 @@ leave.post('/requests/:id/cancel-approve', requireRole('master', 'ceo', 'cc_ref'
 });
 
 // ───── 환급 계산 (관리자+) ─────
-leave.get('/refund/:userId', requireRole('master', 'ceo', 'admin', 'accountant', 'accountant_asst'), async (c) => {
-  const userId = c.req.param('userId');
+leave.get('/refund/:userId', requireHumanUser(), requireRole('master', 'accountant', 'accountant_asst'), async (c) => {
+  const userId = c.req.param('userId')!;
   const db = c.env.DB;
   const viewer = c.get('user');
 
-  // 총무보조는 팀장·관리자급·이사·대표자 환급 차단
-  const RESTRICTED_ROLES_REFUND = ['master', 'ceo', 'cc_ref', 'admin', 'director', 'manager'];
-  if (viewer.role === 'accountant_asst') {
-    const t = await db.prepare('SELECT role FROM users WHERE id = ?').bind(userId).first<any>();
-    if (t && RESTRICTED_ROLES_REFUND.includes(t.role)) {
-      return c.json({ error: '해당 직원의 환급 정보 열람 권한이 없습니다.' }, 403);
-    }
-  }
+  const target = await loadLeaveMutationTarget(db, viewer, userId);
+  if (!target) return c.json({ error: '해당 직원의 환급 정보 열람 권한이 없습니다.' }, 403);
 
   await reinitUserLeave(db, userId);
   const leaveInfo = await db.prepare('SELECT * FROM annual_leave WHERE user_id = ?').bind(userId).first<any>();
@@ -1654,9 +1700,16 @@ leave.get('/alerts', requireRole('master', 'ceo', 'admin', 'manager'), async (c)
 
 // ───── 입사일 설정 (관리자+) ─────
 leave.put('/hire-date/:userId', requireRole('master', 'ceo', 'cc_ref', 'admin', 'accountant', 'accountant_asst'), async (c) => {
-  const userId = c.req.param('userId');
+  const userId = c.req.param('userId')!;
   const { hire_date } = await c.req.json<{ hire_date: string }>();
   const db = c.env.DB;
+
+  if (!(await loadLeaveMutationTarget(db, c.get('user'), userId))) {
+    return c.json({ error: '관할 지사의 직원만 입사일을 수정할 수 있습니다.' }, 403);
+  }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(hire_date || ''))) {
+    return c.json({ error: '입사일은 YYYY-MM-DD 형식이어야 합니다.' }, 400);
+  }
 
   await db.prepare("UPDATE users SET hire_date = ?, updated_at = datetime('now') WHERE id = ?")
     .bind(hire_date, userId).run();
@@ -1673,6 +1726,9 @@ leave.delete('/requests/:id', requireRole('master', 'ceo', 'cc_ref', 'admin', 'a
 
   const req = await db.prepare('SELECT * FROM leave_requests WHERE id = ?').bind(id).first<any>();
   if (!req) return c.json({ error: '신청을 찾을 수 없습니다.' }, 404);
+  if (!(await loadLeaveMutationTarget(db, c.get('user'), req.user_id))) {
+    return c.json({ error: '관할 지사의 휴가 신청만 삭제할 수 있습니다.' }, 403);
+  }
 
   await db.prepare('DELETE FROM leave_requests WHERE id = ?').bind(id).run();
   await reinitUserLeave(db, req.user_id);

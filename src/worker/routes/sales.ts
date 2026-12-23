@@ -62,6 +62,8 @@ import {
 } from '../lib/pay-type-history';
 import { SALES_EXPORT_ROLES } from '../../shared/sales-export';
 import { monthlySalesContribution } from '../../shared/sales-monthly-reporting';
+import { canManageOwnedBusinessWrite } from '../../shared/owned-write-access';
+import { normalizeSalesBulkDeleteIds } from '../../shared/sales-bulk-delete';
 
 const sales = new Hono<AuthEnv>();
 sales.use('*', authMiddleware);
@@ -72,6 +74,23 @@ const EDIT_ACCOUNTING_ROLES = ['master', 'ceo', 'cc_ref', 'admin', 'accountant',
 const PROXY_FINANCIAL_EDIT_ROLES = ['master', 'accountant', 'accountant_asst'] as const;
 const TEST_ACCOUNT_KEYWORDS = ['test', '테스트', 'dummy', 'sample', 'example', '임시'];
 const CASE_ALLOWANCE_SALES_EXCLUDE_FROM_DATE = '2026-06-01';
+
+async function canAccessSalesRecordMutation(
+  db: D1Database,
+  user: AuthEnv['Variables']['user'],
+  recordId: string,
+): Promise<boolean> {
+  const scope = await resolveSalesRecordSqlScope(db, user);
+  if (!scope.sql) return true;
+  const row = await db.prepare(`
+    SELECT 1 AS allowed
+    FROM sales_records sr
+    LEFT JOIN users u ON u.id = sr.user_id
+    WHERE sr.id = ? AND ${scope.sql}
+    LIMIT 1
+  `).bind(recordId, ...scope.params).first<{ allowed: number }>();
+  return Boolean(row);
+}
 const NO_LOCKED_PAYROLL_SALE_SQL = `NOT EXISTS (
   SELECT 1
   FROM payroll_saves locked_payroll
@@ -570,7 +589,8 @@ sales.get('/', async (c) => {
     LEFT JOIN users cu ON cu.id = sr.confirmed_by
     LEFT JOIN users ru ON ru.id = sr.refund_approved_by
     LEFT JOIN freelancer_auction_schedules winning_schedule
-      ON sr.external_id IN ('auction-schedule:' || winning_schedule.id, 'auction_schedule:' || winning_schedule.id)
+      ON winning_schedule.id = substr(sr.external_id, instr(sr.external_id, ':') + 1)
+      AND (sr.external_id LIKE 'auction-schedule:%' OR sr.external_id LIKE 'auction_schedule:%')
     LEFT JOIN lawitgo_winning_overrides winning_metadata ON winning_metadata.sales_record_id = sr.id
   `;
   const conditions: string[] = [];
@@ -1226,7 +1246,7 @@ sales.get('/duplicate-check', async (c) => {
 // Proxy scheduling metadata may be corrected by the owner after payment confirmation.
 // This endpoint cannot change financial or approval fields.
 sales.put('/:id/proxy', async c => {
-  const id = c.req.param('id');
+  const id = c.req.param('id')!;
   const actor = c.get('user');
   const record = await c.env.DB.prepare('SELECT * FROM sales_records WHERE id=?').bind(id).first<any>();
   if (!record) return c.json({ error: '매출 내역을 찾을 수 없습니다.' }, 404);
@@ -1248,7 +1268,7 @@ sales.put('/:id/proxy', async c => {
 
 // PUT /api/sales/:id — 매출 내역 수정 (본인 건, pending 상태만)
 sales.put('/:id/convert-to-winning', requireRole('master'), async (c) => {
-  const id = c.req.param('id');
+  const id = c.req.param('id')!;
   const user = c.get('user');
   const db = c.env.DB;
   const body = await c.req.json<{
@@ -1360,7 +1380,7 @@ sales.put('/:id/convert-to-winning', requireRole('master'), async (c) => {
 });
 
 sales.put('/:id', async (c) => {
-  const id = c.req.param('id');
+  const id = c.req.param('id')!;
   const user = c.get('user');
   const db = c.env.DB;
   const body = await c.req.json<{
@@ -1378,6 +1398,9 @@ sales.put('/:id', async (c) => {
   if (!record) return c.json({ error: '매출 내역을 찾을 수 없습니다.' }, 404);
   const isOwner = record.user_id === user.sub;
   const isAdminPlus = ['master', 'ceo', 'cc_ref', 'admin', 'accountant', 'accountant_asst'].includes(user.role);
+  if (!isOwner && !(await canAccessSalesRecordMutation(db, user, id))) {
+    return c.json({ error: '관할 지사의 매출만 수정할 수 있습니다.' }, 403);
+  }
   const canEditProxyFinancials = PROXY_FINANCIAL_EDIT_ROLES.includes(user.role as typeof PROXY_FINANCIAL_EDIT_ROLES[number]);
   const changesProxyFinancials = (
     (record.type === '매수신청대리' || body.type === '매수신청대리')
@@ -1569,7 +1592,7 @@ sales.put('/:id', async (c) => {
 
 // POST /api/sales/:id/confirm — 입금 확인 (회계가 입금일자 입력)
 sales.post('/:id/confirm', requireRole(...EDIT_ACCOUNTING_ROLES), async (c) => {
-  const id = c.req.param('id');
+  const id = c.req.param('id')!;
   const user = c.get('user');
   const db = c.env.DB;
   const { deposit_date } = await c.req.json<{ deposit_date?: string }>().catch(() => ({ deposit_date: undefined }));
@@ -1648,7 +1671,7 @@ sales.post('/:id/confirm', requireRole(...EDIT_ACCOUNTING_ROLES), async (c) => {
 
 // POST /api/sales/:id/unconfirm — 입금확인 취소 (총무/총무보조/master)
 sales.post('/:id/unconfirm', requireRole('master', 'accountant', 'accountant_asst'), async (c) => {
-  const id = c.req.param('id');
+  const id = c.req.param('id')!;
   const user = c.get('user');
   const db = c.env.DB;
 
@@ -1687,12 +1710,15 @@ sales.post('/:id/unconfirm', requireRole('master', 'accountant', 'accountant_ass
 
 // POST /api/sales/:id/refund-request — 환불 신청 (담당자)
 sales.post('/:id/refund-request', async (c) => {
-  const id = c.req.param('id');
+  const id = c.req.param('id')!;
   const user = c.get('user');
   const db = c.env.DB;
 
   const record = await db.prepare('SELECT * FROM sales_records WHERE id = ?').bind(id).first<any>();
   if (!record) return c.json({ error: '매출 내역을 찾을 수 없습니다.' }, 404);
+  if (record.user_id !== user.sub && !(await canAccessSalesRecordMutation(db, user, id))) {
+    return c.json({ error: '관할 지사의 매출만 환불 신청할 수 있습니다.' }, 403);
+  }
   if (record.user_id !== user.sub && !['master', 'ceo', 'cc_ref', 'admin'].includes(user.role)) {
     return c.json({ error: '본인 건만 환불 신청할 수 있습니다.' }, 403);
   }
@@ -1713,7 +1739,7 @@ sales.post('/:id/refund-request', async (c) => {
 
 // POST /api/sales/:id/refund-request-cancel — 환불 신청 취소 (총무·마스터·대표)
 sales.post('/:id/refund-request-cancel', async (c) => {
-  const id = c.req.param('id');
+  const id = c.req.param('id')!;
   const user = c.get('user');
   const db = c.env.DB;
 
@@ -1779,7 +1805,7 @@ sales.post('/:id/refund-request-cancel', async (c) => {
 
 // POST /api/sales/:id/refund-revert — 환불완료 되돌리기 (총무담당·마스터·대표)
 sales.post('/:id/refund-revert', async (c) => {
-  const id = c.req.param('id');
+  const id = c.req.param('id')!;
   const user = c.get('user');
   const db = c.env.DB;
 
@@ -1869,7 +1895,7 @@ sales.post('/:id/refund-revert', async (c) => {
 
 // POST /api/sales/:id/refund-approve — 환불 승인 (회계)
 sales.post('/:id/refund-approve', requireRole(...EDIT_ACCOUNTING_ROLES), async (c) => {
-  const id = c.req.param('id');
+  const id = c.req.param('id')!;
   const user = c.get('user');
   const db = c.env.DB;
 
@@ -1919,7 +1945,7 @@ sales.post('/:id/refund-approve', requireRole(...EDIT_ACCOUNTING_ROLES), async (
 
 // POST /api/sales/:id/partial-refund — 부분환불 (회계): 환불액만 기록, 매출은 유지(집계 원금), 프리랜서 공제는 환불액 비례
 sales.post('/:id/partial-refund', requireRole(...EDIT_ACCOUNTING_ROLES), async (c) => {
-  const id = c.req.param('id');
+  const id = c.req.param('id')!;
   const user = c.get('user');
   const db = c.env.DB;
   const body = await c.req.json<{ refund_amount?: number }>().catch(() => ({} as { refund_amount?: number }));
@@ -1987,13 +2013,16 @@ sales.post('/:id/partial-refund', requireRole(...EDIT_ACCOUNTING_ROLES), async (
 
 // PUT /api/sales/:id/contract-check — 계약서 제출 체크
 sales.put('/:id/contract-check', async (c) => {
-  const id = c.req.param('id');
+  const id = c.req.param('id')!;
+  const user = c.get('user');
   const db = c.env.DB;
+  const record = await db.prepare('SELECT id, user_id FROM sales_records WHERE id = ?').bind(id).first<{ id: string; user_id: string }>();
+  if (!record) return c.json({ error: '매출 내역을 찾을 수 없습니다.' }, 404);
+  if (!canManageOwnedBusinessWrite(user, record.user_id)) return c.json({ error: '권한이 없습니다.' }, 403);
   const body = await c.req.json<{
     contract_submitted?: number;
     contract_not_submitted?: number;
     contract_not_reason?: string;
-    contract_not_approved?: number;
   }>();
 
   const sets: string[] = ["updated_at = datetime('now', '+9 hours')"];
@@ -2001,7 +2030,7 @@ sales.put('/:id/contract-check', async (c) => {
   if (body.contract_submitted !== undefined) { sets.push('contract_submitted = ?'); params.push(body.contract_submitted); }
   if (body.contract_not_submitted !== undefined) { sets.push('contract_not_submitted = ?'); params.push(body.contract_not_submitted); }
   if (body.contract_not_reason !== undefined) { sets.push('contract_not_reason = ?'); params.push(body.contract_not_reason); }
-  if (body.contract_not_approved !== undefined) { sets.push('contract_not_approved = ?'); params.push(body.contract_not_approved); }
+  if (sets.length === 1) return c.json({ error: '변경할 계약서 상태가 없습니다.' }, 400);
   params.push(id);
 
   await db.prepare(`UPDATE sales_records SET ${sets.join(', ')} WHERE id = ?`).bind(...params).run();
@@ -2013,8 +2042,10 @@ sales.put('/:id/contract-not-approve', requireRole(...EDIT_ACCOUNTING_ROLES), as
   const id = c.req.param('id');
   const user = c.get('user');
   const db = c.env.DB;
-  await db.prepare("UPDATE sales_records SET contract_not_approved = 1, contract_not_approved_by = ?, updated_at = datetime('now', '+9 hours') WHERE id = ?")
-    .bind(user.sub, id).run();
+  const body: { approved?: number } = await c.req.json<{ approved?: number }>().catch(() => ({}));
+  const approved = body.approved === 0 ? 0 : 1;
+  await db.prepare("UPDATE sales_records SET contract_not_approved = ?, contract_not_approved_by = ?, updated_at = datetime('now', '+9 hours') WHERE id = ?")
+    .bind(approved, approved ? user.sub : null, id).run();
   return c.json({ success: true });
 });
 
@@ -2035,7 +2066,12 @@ sales.put('/:id/memo', requireRole(...EDIT_ACCOUNTING_ROLES), async (c) => {
 // DELETE /api/sales/by-entry/:entryId — 낙찰 취소 시 매출 삭제
 sales.delete('/by-entry/:entryId', async (c) => {
   const entryId = c.req.param('entryId');
+  const user = c.get('user');
   const db = c.env.DB;
+  const journalEntry = await db.prepare('SELECT id, user_id FROM journal_entries WHERE id = ?')
+    .bind(entryId).first<{ id: string; user_id: string }>();
+  if (!journalEntry) return c.json({ error: '일지를 찾을 수 없습니다.' }, 404);
+  if (!canManageOwnedBusinessWrite(user, journalEntry.user_id)) return c.json({ error: '권한이 없습니다.' }, 403);
   const candidates = await db.prepare(
     "SELECT id FROM sales_records WHERE journal_entry_id = ? AND status = 'pending'",
   ).bind(entryId).all<{ id: string }>();
@@ -2195,7 +2231,7 @@ sales.get('/dashboard/refund-impacts', async (c) => {
 sales.post('/:id/refund-recovery-resolve', requireRole('master', 'accountant'), async (c) => {
   const user = c.get('user');
   const db = c.env.DB;
-  const salesRecordId = c.req.param('id');
+  const salesRecordId = c.req.param('id')!;
   const body = await c.req.json<{ payroll_month?: string }>()
     .catch(() => ({} as { payroll_month?: string }));
   const result = await resolveRefundRecovery(db, {
@@ -2569,7 +2605,7 @@ sales.post('/deposits', requireRole(...EDIT_ACCOUNTING_ROLES), async (c) => {
 
 // POST /api/sales/deposits/:id/claim — 담당자가 본인 건으로 클레임
 sales.post('/deposits/:id/claim', async (c) => {
-  const id = c.req.param('id');
+  const id = c.req.param('id')!;
   const user = c.get('user');
   const db = c.env.DB;
   const body = await c.req.json<{
@@ -2657,7 +2693,7 @@ sales.post('/deposits/:id/claim', async (c) => {
 
 // POST /api/sales/deposits/:id/approve — 최종 승인 (회계)
 sales.post('/deposits/:id/approve', requireRole(...EDIT_ACCOUNTING_ROLES), async (c) => {
-  const id = c.req.param('id');
+  const id = c.req.param('id')!;
   const user = c.get('user');
   const db = c.env.DB;
 
@@ -2757,7 +2793,7 @@ sales.post('/deposits/:id/approve', requireRole(...EDIT_ACCOUNTING_ROLES), async
 
 // DELETE /api/sales/deposits/:id — 입금등록 내역 삭제 (총무/총무보조/master)
 sales.delete('/deposits/:id', requireRole('master', 'accountant', 'accountant_asst'), async (c) => {
-  const id = c.req.param('id');
+  const id = c.req.param('id')!;
   const user = c.get('user');
   const db = c.env.DB;
   const notice = await db.prepare('SELECT * FROM deposit_notices WHERE id = ?').bind(id).first<any>();
@@ -2849,29 +2885,40 @@ sales.post('/accounting-entry', requireRole(...EDIT_ACCOUNTING_ROLES), async (c)
   return c.json({ success: true, id });
 });
 
-// DELETE /api/sales/:id — 매출 삭제 (총무/총무보조 포함)
-sales.delete('/:id', requireRole('master', 'ceo', 'cc_ref', 'admin', 'accountant', 'accountant_asst'), async (c) => {
-  const id = c.req.param('id');
-  const user = c.get('user');
-  const db = c.env.DB;
+type SalesDeleteResult =
+  | { success: true; id: string }
+  | { success: false; id: string; status: 403 | 404 | 409; error: string; payroll_period?: string };
+
+async function deleteSalesRecord(
+  db: D1Database,
+  user: AuthEnv['Variables']['user'],
+  id: string,
+  sourcePage: string,
+): Promise<SalesDeleteResult> {
   // 담당자 이름까지 스냅샷에 포함
   const record = await db.prepare(`
     SELECT sr.*, u.name as user_name FROM sales_records sr
     LEFT JOIN users u ON u.id = sr.user_id WHERE sr.id = ?
   `).bind(id).first<any>();
-  if (!record) return c.json({ error: '매출 내역을 찾을 수 없습니다.' }, 404);
+  if (!record) return { success: false, id, status: 404, error: '매출 내역을 찾을 수 없습니다.' };
+  if (!(await canAccessSalesRecordMutation(db, user, id))) {
+    return { success: false, id, status: 403, error: '관할 지사의 매출만 삭제할 수 있습니다.' };
+  }
   const lockedPayrollPeriod = await lockedPayrollPeriodContainingSale(db, record.user_id, id);
   if (lockedPayrollPeriod) {
-    return c.json({
+    return {
+      success: false,
+      id,
+      status: 409,
       error: `${lockedPayrollPeriod} 확정 급여에 반영된 매출은 삭제할 수 없습니다. 먼저 해당 급여를 확정 취소해주세요.`,
       payroll_period: lockedPayrollPeriod,
-    }, 409);
+    };
   }
   const completedRecovery = await db.prepare(
     'SELECT 1 AS found FROM refund_recovery_resolutions WHERE sales_record_id = ?'
   ).bind(id).first<{ found: number }>();
   if (completedRecovery) {
-    return c.json({ error: '급여에서 회수 완료된 환불 건은 매출 내역을 삭제할 수 없습니다.' }, 409);
+    return { success: false, id, status: 409, error: '급여에서 회수 완료된 환불 건은 매출 내역을 삭제할 수 없습니다.' };
   }
 
   let forcedLawitgoUnlock = false;
@@ -2880,7 +2927,7 @@ sales.delete('/:id', requireRole('master', 'ceo', 'cc_ref', 'admin', 'accountant
   } catch (error) {
     if (error instanceof LawitgoWinningSaleDeleteBlockedError) {
       if (!['master', 'accountant'].includes(user.role)) {
-        return c.json({ error: error.message }, error.status);
+        return { success: false, id, status: error.status, error: error.message };
       }
       // 마스터·총무담당 강제 삭제: Lawitgo 감사 잠금은 outbox('sending'/'sent') 행에 의존하므로,
       // 그 행을 먼저 제거하면 앱 검사와 DB 트리거(trg_sales_records_preserve_lawitgo_audit)를 함께 통과한다.
@@ -2917,7 +2964,7 @@ sales.delete('/:id', requireRole('master', 'ceo', 'cc_ref', 'admin', 'accountant
   const deletionResults = await db.batch(deletionStatements);
   const salesDeletion = deletionResults[deletionResults.length - 1];
   if (Number(salesDeletion?.meta?.changes ?? 0) === 0) {
-    return c.json({ error: '매출 삭제 중 급여 회수가 완료되어 삭제하지 않았습니다.' }, 409);
+    return { success: false, id, status: 409, error: '매출 삭제 중 급여 회수가 완료되어 삭제하지 않았습니다.' };
   }
 
   await logActivity(db, user as LogUser, {
@@ -2925,7 +2972,48 @@ sales.delete('/:id', requireRole('master', 'ceo', 'cc_ref', 'admin', 'accountant
     target_label: `[${record.user_name || '?'}] ${recordLabel(record)}`,
     diff_summary: `매출 삭제 (유형: ${record.type || ''}, 상태: ${record.status || ''})${forcedLawitgoUnlock ? ' · Lawitgo 발송건 강제삭제' : ''}`,
     before: record,
-  }, getSourcePage(c));
+  }, sourcePage);
+
+  return { success: true, id };
+}
+
+// POST /api/sales/bulk-delete — 선택 매출 일괄 삭제 (단건 삭제 보호 규칙 재사용)
+sales.post('/bulk-delete', requireRole('master', 'ceo', 'cc_ref', 'admin', 'accountant', 'accountant_asst'), async (c) => {
+  const user = c.get('user');
+  const body = await c.req.json<{ ids?: unknown }>().catch((): { ids?: unknown } => ({}));
+  const ids = normalizeSalesBulkDeleteIds(body.ids);
+  if (ids.length === 0) return c.json({ error: '삭제할 매출을 선택해주세요.' }, 400);
+
+  const deletedIds: string[] = [];
+  const failures: Array<{ id: string; status: number; error: string; payroll_period?: string }> = [];
+  for (const id of ids) {
+    try {
+      const result = await deleteSalesRecord(c.env.DB, user, id, getSourcePage(c));
+      if (result.success) deletedIds.push(id);
+      else failures.push({ id, status: result.status, error: result.error, payroll_period: result.payroll_period });
+    } catch (error) {
+      console.error(`[sales bulk-delete] failed for ${id}`, error);
+      failures.push({ id, status: 500, error: '매출 삭제 중 오류가 발생했습니다.' });
+    }
+  }
+
+  return c.json({
+    success: failures.length === 0,
+    requested_count: ids.length,
+    deleted_count: deletedIds.length,
+    deleted_ids: deletedIds,
+    failures,
+  });
+});
+
+// DELETE /api/sales/:id — 매출 삭제 (총무/총무보조 포함)
+sales.delete('/:id', requireRole('master', 'ceo', 'cc_ref', 'admin', 'accountant', 'accountant_asst'), async (c) => {
+  const result = await deleteSalesRecord(c.env.DB, c.get('user'), c.req.param('id')!, getSourcePage(c));
+  if (!result.success) {
+    const payload = { error: result.error, ...(result.payroll_period ? { payroll_period: result.payroll_period } : {}) };
+    if (result.status === 403) return c.json(payload, 403);
+    return result.status === 404 ? c.json(payload, 404) : c.json(payload, 409);
+  }
 
   return c.json({ success: true });
 });
@@ -2933,7 +3021,7 @@ sales.delete('/:id', requireRole('master', 'ceo', 'cc_ref', 'admin', 'accountant
 // PUT /api/sales/:id/phone — 전화번호만 수정 (확정된 매출도 가능)
 // 권한: master, accountant, accountant_asst, 본인(매출 등록자)
 sales.put('/:id/phone', async (c) => {
-  const id = c.req.param('id');
+  const id = c.req.param('id')!;
   const user = c.get('user');
   const { client_phone } = await c.req.json<{ client_phone: string }>();
   const db = c.env.DB;
@@ -2978,7 +3066,7 @@ sales.put('/:id/phone', async (c) => {
 
 // PUT /api/sales/:id/exclude-count — 계약 미포함 토글 (중복 계약용)
 sales.put('/:id/exclude-count', requireRole(...EDIT_ACCOUNTING_ROLES), async (c) => {
-  const id = c.req.param('id');
+  const id = c.req.param('id')!;
   const user = c.get('user');
   const { exclude } = await c.req.json<{ exclude: boolean }>();
   const db = c.env.DB;
@@ -3000,7 +3088,7 @@ sales.put('/:id/exclude-count', requireRole(...EDIT_ACCOUNTING_ROLES), async (c)
 
 // PUT /api/sales/:id/payment-method — 결제방법 표시 (카드/이체)
 sales.put('/:id/payment-method', requireRole(...EDIT_ACCOUNTING_ROLES), async (c) => {
-  const id = c.req.param('id');
+  const id = c.req.param('id')!;
   const user = c.get('user');
   const { payment_method } = await c.req.json<{ payment_method: string }>();
   const db = c.env.DB;
@@ -3533,7 +3621,7 @@ sales.post('/memos', requireRole('master', 'accountant', 'accountant_asst'), asy
 sales.put('/memos/:id', requireRole('master', 'accountant', 'accountant_asst'), async (c) => {
   const user = c.get('user');
   const db = c.env.DB;
-  const id = c.req.param('id');
+  const id = c.req.param('id')!;
   const { content } = await c.req.json<{ content: string }>();
   const before = await db.prepare('SELECT * FROM admin_memos WHERE id = ?').bind(id).first<any>();
   const trimmed = (content || '').trim();
@@ -3553,7 +3641,7 @@ sales.put('/memos/:id', requireRole('master', 'accountant', 'accountant_asst'), 
 sales.delete('/memos/:id', requireRole('master', 'accountant', 'accountant_asst'), async (c) => {
   const user = c.get('user');
   const db = c.env.DB;
-  const id = c.req.param('id');
+  const id = c.req.param('id')!;
   const before = await db.prepare('SELECT * FROM admin_memos WHERE id = ?').bind(id).first<any>();
   await db.prepare('DELETE FROM admin_memos WHERE id = ?').bind(id).run();
   if (before) {

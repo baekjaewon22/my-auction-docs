@@ -1,11 +1,13 @@
 import { Hono } from 'hono';
-import type { AuthEnv, Role } from '../types';
-import { authMiddleware, verifyToken } from '../middleware/auth';
+import type { AuthEnv } from '../types';
+import { authMiddleware } from '../middleware/auth';
 import { sendAlimtalkByTemplate, APP_URL } from '../alimtalk';
+import { escapeHtml, sanitizeStoredHtml } from '../../shared/html';
 
 // txt → 회의록 기본 포맷팅 (API 키 없을 때)
 function formatAsMinutes(title: string, raw: string): string {
   const today = new Date().toISOString().slice(0, 10);
+  const safeTitle = escapeHtml(title);
   const lines = raw.split('\n').filter(l => l.trim());
 
   // 발언 패턴 감지 (이름: 내용, 이름 - 내용 등)
@@ -24,11 +26,11 @@ function formatAsMinutes(title: string, raw: string): string {
 
   let html = `
 <div style="max-width:800px;margin:0 auto;font-family:'Noto Sans KR',sans-serif;">
-  <h2 style="text-align:center;border-bottom:3px solid #1a1a2e;padding-bottom:12px;margin-bottom:20px;">${title}</h2>
+  <h2 style="text-align:center;border-bottom:3px solid #1a1a2e;padding-bottom:12px;margin-bottom:20px;">${safeTitle}</h2>
   <table style="width:100%;border-collapse:collapse;margin-bottom:20px;font-size:14px;">
     <tr><th style="background:#f1f3f4;padding:8px 12px;text-align:left;width:100px;border:1px solid #dadce0;">일시</th><td style="padding:8px 12px;border:1px solid #dadce0;">${today}</td></tr>
     <tr><th style="background:#f1f3f4;padding:8px 12px;text-align:left;border:1px solid #dadce0;">장소</th><td style="padding:8px 12px;border:1px solid #dadce0;"></td></tr>
-    <tr><th style="background:#f1f3f4;padding:8px 12px;text-align:left;border:1px solid #dadce0;">참석자</th><td style="padding:8px 12px;border:1px solid #dadce0;">${[...new Set(discussions.map(d => d.speaker))].join(', ') || ''}</td></tr>
+    <tr><th style="background:#f1f3f4;padding:8px 12px;text-align:left;border:1px solid #dadce0;">참석자</th><td style="padding:8px 12px;border:1px solid #dadce0;">${escapeHtml([...new Set(discussions.map(d => d.speaker))].join(', ') || '')}</td></tr>
   </table>`;
 
   if (discussions.length > 0) {
@@ -37,7 +39,7 @@ function formatAsMinutes(title: string, raw: string): string {
     <thead><tr><th style="background:#1a1a2e;color:#fff;padding:8px;width:100px;">발언자</th><th style="background:#1a1a2e;color:#fff;padding:8px;">내용</th></tr></thead>
     <tbody>`;
     for (const d of discussions) {
-      html += `<tr><td style="padding:8px;border:1px solid #dadce0;font-weight:600;vertical-align:top;">${d.speaker}</td><td style="padding:8px;border:1px solid #dadce0;">${d.content}</td></tr>`;
+      html += `<tr><td style="padding:8px;border:1px solid #dadce0;font-weight:600;vertical-align:top;">${escapeHtml(d.speaker)}</td><td style="padding:8px;border:1px solid #dadce0;">${escapeHtml(d.content)}</td></tr>`;
     }
     html += `</tbody></table>`;
   }
@@ -46,7 +48,7 @@ function formatAsMinutes(title: string, raw: string): string {
     html += `<h3 style="color:#188038;border-left:4px solid #188038;padding-left:10px;margin-top:24px;">기타 내용</h3>
     <ul style="font-size:14px;line-height:1.8;">`;
     for (const l of otherLines) {
-      html += `<li>${l}</li>`;
+      html += `<li>${escapeHtml(l)}</li>`;
     }
     html += `</ul>`;
   }
@@ -65,35 +67,8 @@ function formatAsMinutes(title: string, raw: string): string {
 
 const minutes = new Hono<AuthEnv>();
 
-// 일반 엔드포인트: 표준 인증
-minutes.use('*', async (c, next) => {
-  // 다운로드 엔드포인트는 쿼리 토큰 허용 (새 탭에서 열기)
-  if (c.req.path.endsWith('/download')) {
-    const tokenParam = c.req.query('token');
-    const authHeader = c.req.header('Authorization');
-    const token = authHeader?.startsWith('Bearer ') ? authHeader.slice(7) : tokenParam;
-
-    if (!token) return c.json({ error: '인증이 필요합니다.' }, 401);
-
-    try {
-      const payload = await verifyToken(token, c.env);
-      // DB에서 최신 역할 확인. 열람 권한은 각 회의록 조회 단계에서 다시 검사한다.
-      const db = c.env.DB;
-      const user = await db.prepare('SELECT role FROM users WHERE id = ?').bind(payload.sub).first<{ role: Role }>();
-      if (!user) {
-        return c.json({ error: '권한이 없습니다.' }, 403);
-      }
-      payload.role = user.role;
-      c.set('user', payload);
-      return next();
-    } catch {
-      return c.json({ error: '유효하지 않은 토큰입니다.' }, 401);
-    }
-  }
-
-  // 그 외: 표준 미들웨어
-  return authMiddleware(c, next);
-});
+// 다운로드를 포함한 모든 엔드포인트는 승인·퇴사·auth_version까지 확인하는 표준 인증을 사용한다.
+minutes.use('*', authMiddleware);
 
 // GET /api/minutes - 목록 조회
 // master는 전체, 그 외는 업로더 본인 또는 공유받은 회의록만
@@ -247,18 +222,17 @@ minutes.post('/convert-txt', async (c) => {
 
   if (!title || !raw_text) return c.json({ error: '제목과 내용을 입력하세요.' }, 400);
 
-  // API 키 조회 (업로드한 사용자 또는 마스터의 키)
-  const apiKeyRow = await db.prepare("SELECT api_key FROM users WHERE api_key != '' AND role IN ('master', 'ceo') LIMIT 1").first<{ api_key: string }>();
+  const apiKey = String((c.env as any).ANTHROPIC_API_KEY || '').trim();
 
   let converted = '';
-  if (apiKeyRow?.api_key) {
+  if (apiKey) {
     // Claude API로 회의록 변환
     try {
       const res = await fetch('https://api.anthropic.com/v1/messages', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'x-api-key': apiKeyRow.api_key,
+          'x-api-key': apiKey,
           'anthropic-version': '2023-06-01',
         },
         body: JSON.stringify({
@@ -323,6 +297,7 @@ ${raw_text}
   } else {
     converted = formatAsMinutes(title, raw_text);
   }
+  converted = sanitizeStoredHtml(converted);
 
   const id = crypto.randomUUID();
   await db.prepare(

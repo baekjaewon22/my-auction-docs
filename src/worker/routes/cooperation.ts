@@ -154,7 +154,13 @@ cooperation.post('/:id/accept', async (c) => {
 // POST /api/cooperation/:id/complete - 완료 처리
 cooperation.post('/:id/complete', async (c) => {
   const id = c.req.param('id');
+  const user = c.get('user');
   const db = c.env.DB;
+  const req = await db.prepare('SELECT sender_id, receiver_id FROM cooperation_requests WHERE id = ?').bind(id).first<any>();
+  if (!req) return c.json({ error: '요청을 찾을 수 없습니다.' }, 404);
+  if (req.sender_id !== user.sub && req.receiver_id !== user.sub) {
+    return c.json({ error: '요청 당사자만 완료 처리할 수 있습니다.' }, 403);
+  }
   await db.prepare("UPDATE cooperation_requests SET status = 'completed', completed_at = datetime('now') WHERE id = ?").bind(id).run();
   return c.json({ success: true });
 });
@@ -213,10 +219,19 @@ cooperation.post('/:id/reply', async (c) => {
 // GET /api/cooperation/photos/:photoId - 사진 다운로드
 cooperation.get('/photos/:photoId', async (c) => {
   const photoId = c.req.param('photoId');
+  const user = c.get('user');
   const db = c.env.DB;
 
-  const photo = await db.prepare('SELECT * FROM cooperation_photos WHERE id = ?').bind(photoId).first<any>();
+  const photo = await db.prepare(`
+    SELECT p.*, r.sender_id, r.receiver_id
+    FROM cooperation_photos p
+    INNER JOIN cooperation_requests r ON r.id = p.request_id
+    WHERE p.id = ?
+  `).bind(photoId).first<any>();
   if (!photo) return c.json({ error: '사진을 찾을 수 없습니다.' }, 404);
+  if (photo.sender_id !== user.sub && photo.receiver_id !== user.sub) {
+    return c.json({ error: '요청 당사자만 사진을 조회할 수 있습니다.' }, 403);
+  }
 
   return c.json({ photo: { id: photo.id, file_name: photo.file_name, file_data: photo.file_data, file_size: photo.file_size } });
 });

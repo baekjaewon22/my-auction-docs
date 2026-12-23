@@ -3,6 +3,7 @@ import { isHeadOfficeBranch, normalizeBranchName, sameBranchName } from './branc
 import { getAdminVisibleBranches } from './branch-approval-overrides.ts';
 import { loadSystemHolidayDates } from './system-holidays.ts';
 import { sendWebPushToUser } from './web-push-delivery.ts';
+import { ensureDatabaseTask } from './ensure-once.ts';
 
 export type PushSetupUser = {
   id: string;
@@ -26,7 +27,8 @@ function kstDateText(now: Date): string {
 }
 
 export async function ensureWebPushSetupReminderTable(db: D1Database): Promise<void> {
-  await db.prepare(`
+  await ensureDatabaseTask(db, 'web-push-setup-reminder-schema-v1', async () => {
+    await db.prepare(`
     CREATE TABLE IF NOT EXISTS web_push_setup_reminder_runs (
       id TEXT PRIMARY KEY,
       alert_date TEXT NOT NULL,
@@ -43,11 +45,12 @@ export async function ensureWebPushSetupReminderTable(db: D1Database): Promise<v
       UNIQUE(alert_date, recipient_id),
       FOREIGN KEY (recipient_id) REFERENCES users(id) ON DELETE CASCADE
     )
-  `).run();
-  await db.prepare(`
+    `).run();
+    await db.prepare(`
     CREATE INDEX IF NOT EXISTS idx_web_push_setup_reminder_runs_date
     ON web_push_setup_reminder_runs(alert_date, status)
-  `).run();
+    `).run();
+  });
 }
 
 export async function loadPushSetupUsers(db: D1Database): Promise<PushSetupUser[]> {

@@ -128,10 +128,12 @@ export default function Statistics() {
   const isCeoPlus = user?.role === 'master' || user?.role === 'ceo' || user?.role === 'cc_ref' || (user?.role === 'admin' && isHeadOfficeBranch(user?.branch));
 
   useEffect(() => {
-    const statsFrom = filterMonth ? `${filterMonth}-01` : undefined;
-    const statsTo = filterMonthEnd ? monthEndDate(filterMonthEnd) : filterMonth ? monthEndDate(filterMonth) : undefined;
+    const today = new Date(Date.now() + 9 * 60 * 60 * 1000).toISOString().slice(0, 10);
+    const defaultFrom = `${Number(today.slice(0, 4)) - 2}-${today.slice(5)}`;
+    const statsFrom = filterMonth ? `${filterMonth}-01` : defaultFrom;
+    const statsTo = filterMonthEnd ? monthEndDate(filterMonthEnd) : filterMonth ? monthEndDate(filterMonth) : today;
     Promise.all([
-      api.journal.list({ range: 'all' }),
+      api.journal.list({ from: statsFrom, to: statsTo }),
       api.journal.members(),
       api.adminNotes.bidAnalysisStats({ from: statsFrom, to: statsTo }).catch(() => ({ rows: [] })),
       api.sales.stats({ month: filterMonth || undefined, month_end: filterMonthEnd || undefined, branch: filterBranch || undefined, department: filterDept || undefined, user_id: filterUser || undefined }).catch(() => ({ records: [] })),

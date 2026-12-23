@@ -149,10 +149,15 @@ briefingMaterials.get('/:id/download', async (c) => {
   if (!row.object_key) return c.json({ error: '원본은 Google Drive 장기보관으로 이동했습니다.' }, 410);
   const object = await c.env.ARTICLE_BUCKET.get(row.object_key);
   if (!object) return c.json({ error: '원본 파일을 찾을 수 없습니다.' }, 404);
+  const storedType = String(row.file_type || object.httpMetadata?.contentType || '').toLowerCase();
+  const contentType = storedType.includes('text/html') || storedType.includes('image/svg')
+    ? 'application/octet-stream'
+    : (storedType || 'application/octet-stream');
   return new Response(object.body, { headers: {
-    'Content-Type': row.file_type || object.httpMetadata?.contentType || 'application/octet-stream',
+    'Content-Type': contentType,
     'Content-Length': String(object.size), 'Content-Disposition': attachmentDisposition(row.file_name),
     'Cache-Control': 'private, max-age=300',
+    'X-Content-Type-Options': 'nosniff',
   } });
 });
 

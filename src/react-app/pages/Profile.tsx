@@ -24,12 +24,12 @@ export default function Profile() {
   const [positionTitle, setPositionTitle] = useState(user?.position_title || '');
   const [myauctionId, setMyauctionId] = useState(user?.myauction_id || '');
   const [myauctionPw, setMyauctionPw] = useState('');
+  const [currentPassword, setCurrentPassword] = useState('');
   const [password, setPassword] = useState('');
   const [passwordConfirm, setPasswordConfirm] = useState('');
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState('');
   const [savedSig, setSavedSig] = useState<string | null>(() => localStorage.getItem(SIG_KEY));
-  const [apiKey, setApiKey] = useState('');
   const [showSigCanvas, setShowSigCanvas] = useState(false);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const drawingRef = useRef(false);
@@ -110,13 +110,16 @@ export default function Profile() {
         myauction_id: myauctionId.trim(),
       };
       if (myauctionPw) data.myauction_pw = myauctionPw;
-      if (password) data.password = password;
-      if (apiKey) data.api_key = apiKey;
+      if (password) {
+        data.password = password;
+        data.current_password = currentPassword;
+      }
 
       await api.users.update(user.id, data);
       await loadUser();
       setPassword('');
       setPasswordConfirm('');
+      setCurrentPassword('');
       setMyauctionPw('');
       setMessage('저장되었습니다.');
     } catch (err: any) {
@@ -212,6 +215,10 @@ export default function Profile() {
 
         <div className="profile-section">
           <h3>비밀번호 변경</h3>
+          <div className="form-group">
+            <label>현재 비밀번호</label>
+            <input type="password" value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} placeholder="비밀번호 변경 시 필수" />
+          </div>
           <div className="form-row">
             <div className="form-group">
               <label>새 비밀번호</label>
@@ -223,17 +230,6 @@ export default function Profile() {
             </div>
           </div>
         </div>
-
-        {/* API 키 (대표/마스터만) */}
-        {user && ['master', 'ceo'].includes(user.role) && (
-          <div className="profile-section">
-            <h3>API 키 설정</h3>
-            <div className="form-group">
-              <label>Claude API Key <span style={{ fontSize: '0.72rem', color: '#9aa0a6' }}>회의록 자동 변환에 사용</span></label>
-              <input type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder="sk-ant-..." />
-            </div>
-          </div>
-        )}
 
         <div className="profile-section">
           <h3>서명 관리</h3>

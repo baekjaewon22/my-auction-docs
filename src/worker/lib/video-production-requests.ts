@@ -6,6 +6,7 @@ import {
   type VideoProductionStatus,
   type VideoProductionType,
 } from '../../shared/video-production.ts';
+import { ensureDatabaseTask } from './ensure-once.ts';
 
 export type VideoProductionRequestRow = {
   id: string;
@@ -52,12 +53,10 @@ export type VideoProductionPayrollSummary = {
   }>;
 };
 
-const preparedVideoProductionDatabases = new WeakSet<object>();
-
 export async function ensureVideoProductionRequestTable(db: D1Database): Promise<void> {
-  if (preparedVideoProductionDatabases.has(db as unknown as object)) return;
-  await db.batch([
-    db.prepare(`
+  return ensureDatabaseTask(db, 'video-production-request-schema-v1', async () => {
+    await db.batch([
+      db.prepare(`
       CREATE TABLE IF NOT EXISTS video_production_requests (
         id TEXT PRIMARY KEY,
         assignee_user_id TEXT NOT NULL,
@@ -80,29 +79,29 @@ export async function ensureVideoProductionRequestTable(db: D1Database): Promise
         CHECK (status IN ('requested', 'confirmed')),
         FOREIGN KEY (assignee_user_id) REFERENCES users(id) ON DELETE RESTRICT
       )
-    `),
-    db.prepare(`
+      `),
+      db.prepare(`
       CREATE INDEX IF NOT EXISTS idx_video_production_assignee_result
       ON video_production_requests(assignee_user_id, status, result_received_date)
-    `),
-    db.prepare(`
+      `),
+      db.prepare(`
       CREATE INDEX IF NOT EXISTS idx_video_production_calendar_dates
       ON video_production_requests(request_date, provided_date, submit_due_date, result_received_date)
-    `),
-  ]);
-  const columns = await db.prepare('PRAGMA table_info(video_production_requests)').all<{ name: string }>();
-  const columnNames = new Set((columns.results || []).map((column) => column.name));
-  const addedColumns: string[] = [];
-  if (!columnNames.has('quantity')) {
-    await db.prepare('ALTER TABLE video_production_requests ADD COLUMN quantity INTEGER NOT NULL DEFAULT 1').run();
-    addedColumns.push('quantity');
-  }
-  if (!columnNames.has('unit_amount')) {
-    await db.prepare('ALTER TABLE video_production_requests ADD COLUMN unit_amount INTEGER NOT NULL DEFAULT 30000').run();
-    addedColumns.push('unit_amount');
-  }
-  if (addedColumns.length) {
-    await db.prepare(`
+      `),
+    ]);
+    const columns = await db.prepare('PRAGMA table_info(video_production_requests)').all<{ name: string }>();
+    const columnNames = new Set((columns.results || []).map((column) => column.name));
+    const addedColumns: string[] = [];
+    if (!columnNames.has('quantity')) {
+      await db.prepare('ALTER TABLE video_production_requests ADD COLUMN quantity INTEGER NOT NULL DEFAULT 1').run();
+      addedColumns.push('quantity');
+    }
+    if (!columnNames.has('unit_amount')) {
+      await db.prepare('ALTER TABLE video_production_requests ADD COLUMN unit_amount INTEGER NOT NULL DEFAULT 30000').run();
+      addedColumns.push('unit_amount');
+    }
+    if (addedColumns.length) {
+      await db.prepare(`
       UPDATE video_production_requests
       SET quantity = CASE WHEN quantity IS NULL OR quantity < 1 THEN 1 ELSE quantity END,
         unit_amount = CASE
@@ -113,9 +112,9 @@ export async function ensureVideoProductionRequestTable(db: D1Database): Promise
           WHEN amount IS NULL OR amount <= 0 THEN COALESCE(NULLIF(unit_amount, 0), 30000) * CASE WHEN quantity IS NULL OR quantity < 1 THEN 1 ELSE quantity END
           ELSE amount
         END
-    `).run();
-  }
-  preparedVideoProductionDatabases.add(db as unknown as object);
+      `).run();
+    }
+  });
 }
 
 export function emptyVideoProductionPayrollSummary(): VideoProductionPayrollSummary {

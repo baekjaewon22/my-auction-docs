@@ -33,7 +33,7 @@ const SERVICE_TOKEN_METHODS: Record<ServiceTokenScope, string[]> = {
 const SERVICE_TOKEN_ROLE: Record<ServiceTokenScope, Role> = {
   read: 'ceo',
   write: 'accountant',
-  admin: 'master',
+  admin: 'admin',
 };
 
 async function sha256Hex(value: string): Promise<string> {
@@ -51,7 +51,7 @@ export async function createToken(payload: JwtPayload, env: Env): Promise<string
 }
 
 export async function verifyToken(token: string, env: Env): Promise<JwtPayload> {
-  const { payload } = await jwtVerify(token, jwtSecret(env));
+  const { payload } = await jwtVerify(token, jwtSecret(env), { algorithms: ['HS256'] });
   return payload as unknown as JwtPayload;
 }
 

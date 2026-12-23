@@ -27,11 +27,16 @@ export default function AuctionBidResultGate() {
 
   useEffect(() => {
     load();
-    const timer = window.setInterval(load, 60_000);
-    window.addEventListener('focus', load);
+    const loadWhenVisible = () => {
+      if (document.visibilityState === 'visible') void load();
+    };
+    const timer = window.setInterval(loadWhenVisible, 5 * 60_000);
+    window.addEventListener('focus', loadWhenVisible);
+    document.addEventListener('visibilitychange', loadWhenVisible);
     return () => {
       window.clearInterval(timer);
-      window.removeEventListener('focus', load);
+      window.removeEventListener('focus', loadWhenVisible);
+      document.removeEventListener('visibilitychange', loadWhenVisible);
     };
   }, [load]);
 

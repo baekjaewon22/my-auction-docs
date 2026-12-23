@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import type { AuthEnv } from '../types';
 import { authMiddleware, requireRole } from '../middleware/auth';
 import { normalizeBranchName } from '../lib/branchAliases';
+import { ensureDatabaseTask } from '../lib/ensure-once.ts';
 
 const card = new Hono<AuthEnv>();
 card.use('*', authMiddleware);
@@ -30,14 +31,16 @@ const CARD_USAGE_ITEMS: Record<string, string[]> = {
 const CARD_USAGE_CATEGORIES = Object.keys(CARD_USAGE_ITEMS);
 
 async function ensureCardTransactionColumns(db: D1Database) {
-  const statements = [
-    "ALTER TABLE card_transactions ADD COLUMN usage_category TEXT NOT NULL DEFAULT ''",
-    "ALTER TABLE card_transactions ADD COLUMN usage_item TEXT NOT NULL DEFAULT ''",
-    "ALTER TABLE card_transactions ADD COLUMN updated_at TEXT",
-  ];
-  for (const sql of statements) {
-    try { await db.prepare(sql).run(); } catch { /* already exists */ }
-  }
+  return ensureDatabaseTask(db, 'card-transaction-columns-v1', async () => {
+    const statements = [
+      "ALTER TABLE card_transactions ADD COLUMN usage_category TEXT NOT NULL DEFAULT ''",
+      "ALTER TABLE card_transactions ADD COLUMN usage_item TEXT NOT NULL DEFAULT ''",
+      "ALTER TABLE card_transactions ADD COLUMN updated_at TEXT",
+    ];
+    for (const sql of statements) {
+      try { await db.prepare(sql).run(); } catch { /* already exists */ }
+    }
+  });
 }
 
 function normalizeCardAmount(amount: unknown, isCancellationFlag: boolean, ...texts: unknown[]): number {

@@ -1,4 +1,5 @@
 import type { FreelancerConversionImpact } from '../../shared/employment-conversion.ts';
+import { ensureDatabaseTask } from './ensure-once.ts';
 import { ensureTemplateAccessSchema } from './template-access.ts';
 
 export type EmploymentType = 'employee' | 'freelancer';
@@ -11,7 +12,8 @@ export type EmploymentTypeHistoryRow = {
 };
 
 export async function ensureEmploymentTypeHistoryTable(db: D1Database): Promise<void> {
-  await db.prepare(`
+  await ensureDatabaseTask(db, 'employment-type-history-schema-v1', async () => {
+    await db.prepare(`
     CREATE TABLE IF NOT EXISTS user_employment_type_history (
       id TEXT PRIMARY KEY,
       user_id TEXT NOT NULL,
@@ -23,12 +25,12 @@ export async function ensureEmploymentTypeHistoryTable(db: D1Database): Promise<
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
     )
-  `).run();
-  await db.prepare(`
+    `).run();
+    await db.prepare(`
     CREATE INDEX IF NOT EXISTS idx_user_employment_type_history_user
     ON user_employment_type_history(user_id, created_at DESC)
-  `).run();
-  await db.prepare(`
+    `).run();
+    await db.prepare(`
     CREATE TABLE IF NOT EXISTS user_employment_conversion_claims (
       id TEXT PRIMARY KEY,
       user_id TEXT NOT NULL,
@@ -37,7 +39,8 @@ export async function ensureEmploymentTypeHistoryTable(db: D1Database): Promise<
       effective_month TEXT NOT NULL,
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     )
-  `).run();
+    `).run();
+  });
 }
 
 export function resolveEmploymentTypeFromHistory(

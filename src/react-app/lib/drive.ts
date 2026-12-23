@@ -54,7 +54,6 @@ export async function requestToken(forceConsent = false): Promise<string> {
       scope: DRIVE_SCOPE,
       prompt: forceConsent ? 'consent' : '',
       callback: (resp: any) => {
-        console.log('[GIS] token response', resp);
         if (resp.error) { reject(new Error(resp.error_description || resp.error)); return; }
         if (!resp.access_token) { reject(new Error('access_token을 받지 못했습니다.')); return; }
         // drive.file scope가 실제로 grant 되었는지 확인
