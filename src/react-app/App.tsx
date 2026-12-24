@@ -578,7 +578,7 @@ function AnnouncementPopupGate() {
 }
 
 export default function App() {
-  const { loadUser, loading } = useAuthStore();
+  const { loadUser, loading, user } = useAuthStore();
 
   useEffect(() => {
     loadUser();
@@ -592,20 +592,20 @@ export default function App() {
       <Suspense fallback={<div className="page-loading">로딩중...</div>}>
         <AuctionBidResultGate />
         <Routes>
+        {/* 세션 확인 후 공개 첫 화면과 직원 업무 화면을 분리한다. */}
+        <Route path="/" element={<Navigate to={user ? '/dashboard' : '/my-auction'} replace />} />
         <Route path="/login" element={<Login />} />
         <Route path="/my-auction" element={<MyAuctionLanding />} />
         <Route path="/my-auction/services" element={<MyAuctionServices />} />
         {/* 인쇄 전용 (서버 Puppeteer가 접근) — 인증 불필요, printToken으로 데이터 조회 */}
         <Route path="/print/:docId" element={<Print />} />
         <Route
-          path="/"
           element={
             <PrivateRoute>
               <Layout />
             </PrivateRoute>
           }
         >
-          <Route index element={<Navigate to="/dashboard" replace />} />
           <Route path="dashboard" element={<Dashboard />} />
           <Route path="documents" element={<DocumentList />} />
           <Route path="documents/:id" element={<DocumentEdit />} />
