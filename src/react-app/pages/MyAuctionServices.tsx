@@ -1,4 +1,5 @@
 import { useEffect } from 'react';
+import { useIntroductionView } from '../hooks/useIntroductionView';
 import { Link } from 'react-router-dom';
 import { ArrowDown, ArrowUpRight } from 'lucide-react';
 import serviceFilm from '../../../my-auction-landing/myauction-ver2.mp4?url';
@@ -16,6 +17,7 @@ const expertise = [
 
 
 export default function MyAuctionServices() {
+  useIntroductionView('services');
   useEffect(() => {
     const root = document.documentElement;
     const sections = Array.from(document.querySelectorAll<HTMLElement>('.svc-intro main > section'));

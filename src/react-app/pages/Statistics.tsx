@@ -14,6 +14,7 @@ import type { SalesRecord } from '../types';
 import Select from '../components/Select';
 import { useBranches } from '../hooks/useBranches';
 import ComprehensiveAnalysis from '../components/ComprehensiveAnalysis';
+import IntroductionViewStatistics from '../components/IntroductionViewStatistics';
 import { isHeadOfficeBranch, normalizeBranchName, sameBranchName } from '../lib/branchAliases';
 import { findUserOption, groupUserOptions } from '../lib/userSelectOptions';
 import { isNonWorkingDate } from '../../shared/work-calendar';
@@ -126,6 +127,8 @@ export default function Statistics() {
     : (isSalesVisible ? ['입찰 분석', '브리핑 분석', '근태 분석', '이상 감지', '매출/환불', '종합분석'] : ['입찰 분석', '브리핑 분석', '근태 분석', '이상 감지', '종합분석']);
 
   const isCeoPlus = user?.role === 'master' || user?.role === 'ceo' || user?.role === 'cc_ref' || (user?.role === 'admin' && isHeadOfficeBranch(user?.branch));
+  tabs.push('소개 페이지 조회수');
+  const isIntroductionTab = tabs[tab] === '소개 페이지 조회수';
 
   useEffect(() => {
     const today = new Date(Date.now() + 9 * 60 * 60 * 1000).toISOString().slice(0, 10);
@@ -211,7 +214,7 @@ export default function Statistics() {
       <div className="page-header">
         <h2><BarChart3 size={24} style={{ marginRight: 8, verticalAlign: 'middle' }} />통계</h2>
         {/* Filters */}
-        <div className="stats-filters">
+        {!isIntroductionTab && <div className="stats-filters">
           {isCeoPlus && branchNames.length > 0 && (
             <div className="stats-branch-slide">
               <button
@@ -272,11 +275,11 @@ export default function Statistics() {
               isClearable
             />
           </div>
-        </div>
+        </div>}
       </div>
 
       {/* Filter summary */}
-      {(filterBranch || filterDept || filterUser || filterMonth) && (
+      {!isIntroductionTab && (filterBranch || filterDept || filterUser || filterMonth) && (
         <div className="stats-filter-summary">
           필터: {filterMonth && <span className="stats-filter-tag">{filterMonth}</span>}
           {filterBranch && <span className="stats-filter-tag">{filterBranch} 지사</span>}
@@ -306,6 +309,7 @@ export default function Statistics() {
       </div>
 
       <div className="stats-content">
+        {isIntroductionTab && <IntroductionViewStatistics />}
         {tabs[tab] === '입찰 분석' && <BidAnalysis entries={filteredBidAnalysisEntries} members={filteredMembers.filter(m => !isHQStaff(m))} viewLevel={filterUser ? 'person' : filterDept ? 'team' : filterBranch ? 'branch' : 'all'} allEntries={bidAnalysisEntries.filter(e => branchNames.includes(normalizeBranchName(e.branch)))} allMembers={members.filter(m => m.role !== 'master' && branchNames.includes(normalizeBranchName(m.branch)) && !isHQStaff(m))} />}
         {tabs[tab] === '브리핑 분석' && <BriefingAnalysis entries={filteredEntries} members={filteredMembers.filter(m => !isHQStaff(m))} />}
         {tabs[tab] === '근태 분석' && <AttendanceAnalysis entries={filteredEntries} members={filteredMembers.filter(m => !isHQStaff(m))} viewLevel={filterUser ? 'person' : filterDept ? 'team' : filterBranch ? 'branch' : 'all'} allEntries={entries.filter(e => branchNames.includes(normalizeBranchName(e.branch)) && !isCompanionEntry(e))} allMembers={members.filter(m => m.role !== 'master' && branchNames.includes(normalizeBranchName(m.branch)) && !isHQStaff(m))} />}

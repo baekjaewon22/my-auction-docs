@@ -449,6 +449,9 @@ async function authenticatedBlobUrl(path: string): Promise<string> {
 
 // Auth
 export const api = {
+  introductionViews: {
+    report: (from: string, to: string) => request<import('../shared/introduction-views').IntroductionViewReport>(`/introduction-views/report?${new URLSearchParams({ from, to })}`),
+  },
   developerSettings: {
     codexConversations: () => request<{ conversations: CodexConversationSummary[] }>(
       '/developer-settings/codex-conversations',

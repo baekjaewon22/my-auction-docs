@@ -1,4 +1,5 @@
 import { useEffect, type CSSProperties } from 'react';
+import { useIntroductionView } from '../hooks/useIntroductionView';
 import { Link } from 'react-router-dom';
 import {
   ArrowDown,
@@ -157,6 +158,7 @@ function PlatformDevices() {
 }
 
 export default function MyAuctionLanding() {
+  useIntroductionView('company');
 
   useEffect(() => {
     const root = document.documentElement;
