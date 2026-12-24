@@ -1,0 +1,140 @@
+/* Mobile presentation only. Shared copy and desktop layouts remain unchanged. */
+@media (max-width:900px) {
+  :root .myauction-landing, :root .svc-intro { min-width:0; font-size:16px; -webkit-text-size-adjust:100%; }
+  :root .myauction-landing .myauction-shell, :root .myauction-landing .myauction-header-inner,
+  :root .svc-intro .svc-shell { width:calc(100% - 40px); max-width:680px; }
+  :root .myauction-landing .myauction-header-inner, :root .svc-intro .svc-header .svc-shell { position:relative; display:flex; flex-direction:column; align-items:stretch; justify-content:flex-start; min-height:112px; gap:0; padding-top:10px; }
+  :root .myauction-landing .myauction-brand, :root .svc-intro .svc-brand { align-self:flex-start; display:flex; align-items:center; height:60px; }
+  :root .myauction-landing .myauction-brand img, :root .svc-intro .svc-brand img { width:116px; height:54px; object-fit:contain; }
+  :root .myauction-landing .myauction-header nav, :root .svc-intro .svc-header nav { display:flex; flex-wrap:nowrap; justify-content:space-between; gap:8px; width:100%; border-top:1px solid #ffffff30; padding-top:4px; font-size:13px; }
+  :root .myauction-landing .myauction-header nav a, :root .svc-intro .svc-header nav a { display:inline-flex!important; align-items:center; justify-content:center; min-height:44px; padding:0 3px; white-space:nowrap; }
+  :root .myauction-landing .myauction-header nav .myauction-nav-cta, :root .svc-intro .svc-header nav > a:last-child { position:absolute; right:0; top:16px; padding:0 10px; border:1px solid #ffffff50; border-radius:24px; font-size:13px; min-height:44px; }
+  :root .myauction-landing .myauction-hero { min-height:0; padding:154px 20px 56px; }
+  :root .myauction-landing .myauction-hero-inner { width:100%; max-width:680px; grid-template-columns:1fr; gap:32px; }
+  :root .myauction-landing .myauction-hero-copy { max-width:none; }
+  :root .myauction-landing .myauction-hero-copy #hero-title { font-size:clamp(25px,6.5vw,46px); line-height:1.5; letter-spacing:-.065em; }
+  :root .myauction-landing .myauction-hero-description { font-size:16px; line-height:1.85; margin-top:20px; max-width:36em; }
+  :root .myauction-landing .myauction-eyebrow { font-size:11px; letter-spacing:.06em; margin-bottom:20px; }
+  :root .myauction-landing .myauction-film { width:100%; border-radius:18px; }
+  :root .myauction-landing .myauction-film-badge { font-size:8px; padding:6px 8px; top:8px; right:8px; }
+  :root .myauction-landing .myauction-section, :root .svc-intro .svc-section { min-height:0; padding:60px 0; scroll-margin-top:18px; }
+  :root .myauction-landing h2, :root .svc-intro h2 { font-size:clamp(28px,6.8vw,36px); line-height:1.45; letter-spacing:-.045em; }
+  :root .myauction-landing .myauction-section-label, :root .svc-intro .svc-eyebrow { font-size:11px; letter-spacing:.12em; margin-bottom:18px; }
+  :root .myauction-landing .myauction-heading-grid, :root .myauction-landing .myauction-motto .myauction-heading-grid,
+  :root .myauction-landing .myauction-overview-layout, :root .myauction-landing .myauction-information-layout { grid-template-columns:1fr; gap:28px; }
+  :root .myauction-landing .myauction-section-heading { display:flex; flex-direction:column; align-items:stretch; gap:22px; margin-bottom:28px; }
+  :root .myauction-landing .myauction-section-heading > p { display:block; width:100%; max-width:none; font-size:16px; line-height:1.85; }
+  :root .myauction-landing .myauction-body-copy p, :root .myauction-landing .myauction-section-description,
+  :root .myauction-landing .myauction-editorial p, :root .myauction-landing .myauction-members p { font-size:16px; line-height:1.85; }
+  :root .myauction-landing .myauction-members { grid-template-columns:1fr; gap:18px; padding:24px 0; margin-top:28px; }
+  :root .myauction-landing .myauction-members strong { font-size:42px; }
+  :root .myauction-landing .myauction-signature { font-size:14px; margin-top:24px; }
+  :root .myauction-landing .myauction-network-layout { display:flex; flex-direction:column; gap:28px; }
+  :root .myauction-landing .myauction-network-copy { display:contents; }
+  :root .myauction-landing .myauction-network .myauction-section-label { order:0; margin-bottom:-12px; align-self:flex-start; }
+  :root .myauction-landing .myauction-network h2 { order:1; width:100%; }
+  :root .myauction-landing .myauction-network .myauction-section-description { order:2; margin:0; }
+  :root .myauction-landing .myauction-network .myauction-map-card { order:3; width:min(100%,360px); padding:0; align-self:center; }
+  :root .myauction-landing .myauction-branch-list { order:4; display:grid; grid-template-columns:1fr 1fr; gap:12px; width:100%; margin:0; }
+  :root .myauction-landing .myauction-branch-list article { padding:18px; min-height:0; border-radius:12px; }
+  :root .myauction-landing .myauction-branch-list h3 { font-size:20px; margin:8px 0; }
+  :root .myauction-landing .myauction-branch-list p { font-size:15px; line-height:1.75; }
+  :root .myauction-landing .myauction-map-label { font-size:11px; }
+  :root .myauction-landing .myauction-editorial { margin:0; padding-top:24px; }
+  :root .myauction-landing .myauction-editorial .myauction-process-caption { font-size:14px; line-height:1.9; margin-top:24px; }
+  :root .myauction-landing .myauction-business-composition { grid-template-columns:1fr; gap:24px; }
+  :root .myauction-landing .myauction-information-feature { padding:24px; border-radius:18px; }
+  :root .myauction-landing .myauction-feature-identity { grid-template-columns:1fr; gap:22px; margin-top:18px; }
+  :root .myauction-landing .myauction-feature-category { margin:0 0 8px; font-size:15px; }
+  :root .myauction-landing .myauction-information-feature h3 { font-size:40px; }
+  :root .myauction-landing .myauction-feature-lead { font-size:21px; line-height:1.6; margin:12px 0 0; }
+  :root .myauction-landing .myauction-devices { width:min(100%,420px); max-width:none; justify-self:center; }
+  :root .myauction-landing .myauction-feature-description { font-size:16px; line-height:1.85; margin-top:22px; }
+  :root .myauction-landing .myauction-platform-coverage { gap:8px 16px; margin-top:20px; font-size:13px; }
+  :root .myauction-landing .myauction-platform-pillars { grid-template-columns:1fr; gap:18px; margin-top:22px; padding:22px 0; }
+  :root .myauction-landing .myauction-platform-pillars > div { display:grid; grid-template-columns:110px 1fr; gap:12px; align-items:baseline; }
+  :root .myauction-landing .myauction-platform-pillars h4 { font-size:16px; margin:0; }
+  :root .myauction-landing .myauction-platform-pillars p { font-size:15px; }
+  :root .myauction-landing .myauction-platform-pillars br { display:none; }
+  :root .myauction-landing .myauction-feature-footer { gap:16px; padding-top:20px; font-size:13px; line-height:1.8; }
+  :root .myauction-landing .myauction-feature-footer strong { font-size:24px; }
+  :root .myauction-landing .myauction-business-areas { grid-template-columns:1fr; gap:12px; }
+  :root .myauction-landing .myauction-business-areas article { padding:22px; border-radius:14px; }
+  :root .myauction-landing .myauction-business-areas h3 { font-size:22px; margin:16px 0 12px; }
+  :root .myauction-landing .myauction-business-areas p { font-size:16px; line-height:1.85; }
+  :root .myauction-landing .myauction-information-summary { font-size:20px; line-height:1.7; margin:22px 0 16px; }
+  :root .myauction-landing .myauction-information-note { font-size:16px; }
+  :root .myauction-landing .myauction-information-grid article { grid-template-columns:1fr; gap:14px; padding:24px 0; }
+  :root .myauction-landing .myauction-information-title { display:flex; align-items:baseline; gap:14px; }
+  :root .myauction-landing .myauction-information-grid h3 { font-size:21px; margin:0; }
+  :root .myauction-landing .myauction-information-grid p { font-size:16px; line-height:1.85; }
+  :root .myauction-landing .myauction-information-grid .myauction-information-keywords { font-size:15px; line-height:1.8; }
+  :root .myauction-landing .myauction-history-lead { font-size:16px; margin-top:20px; }
+  :root .myauction-landing .myauction-journey { display:block; margin-top:32px; margin-left:7px; }
+  :root .myauction-landing .myauction-journey li { padding:0 0 32px 25px; }
+  :root .myauction-landing .myauction-journey-year { font-size:34px; }
+  :root .myauction-landing .myauction-journey h3 { font-size:22px; margin:10px 0 12px; }
+  :root .myauction-landing .myauction-journey p { font-size:16px; line-height:1.85; }
+  :root .myauction-landing .myauction-overview dl > div { grid-template-columns:1fr; gap:7px; padding:18px 0; }
+  :root .myauction-landing .myauction-overview dt { font-size:14px; }
+  :root .myauction-landing .myauction-overview dd { font-size:16px; line-height:1.8; }
+  :root .myauction-landing .myauction-channels h2 { font-size:clamp(18px,4.7vw,31px); white-space:nowrap; }
+  :root .myauction-landing .myauction-channel-list { grid-template-columns:1fr; gap:0; padding:0; margin-top:28px; border:0; }
+  :root .myauction-landing .myauction-channel-list > div { display:grid; grid-template-columns:70px minmax(0,1fr); column-gap:16px; padding:24px 0; border-top:1px solid #d9e6f0; text-align:left; }
+  :root .myauction-landing .myauction-channel-logo { grid-column:1; grid-row:1 / 4; height:auto; }
+  :root .myauction-landing .myauction-channel-list > div > span { grid-column:2; margin:0 0 6px; font-size:11px; }
+  :root .myauction-landing .myauction-channel-list > div > a { grid-column:2; justify-content:flex-start; font-size:19px; min-height:44px; }
+  :root .myauction-landing .myauction-channel-list p { grid-column:2; font-size:15px; line-height:1.8; margin:6px 0 0; }
+  :root .myauction-landing .myauction-services-link { margin-top:24px; }
+  :root .myauction-landing .myauction-services-link a { width:100%; justify-content:center; min-height:52px; }
+  :root .myauction-landing .myauction-footer .myauction-shell { align-items:center; text-align:center; gap:14px; }
+  :root .myauction-landing .myauction-footer a { display:inline-flex; min-height:44px; align-items:center; }
+
+  :root .svc-intro .svc-hero-grid { grid-template-columns:1fr; min-height:0; padding:154px 0 48px; gap:36px; }
+  :root .svc-intro .svc-hero-type { font-size:clamp(29px,7.5vw,47px); line-height:1.48; }
+  :root .svc-intro .svc-lead { font-size:16px; line-height:1.85; margin-top:22px; }
+  :root .svc-intro .svc-lead br { display:initial; }
+  :root .svc-intro .svc-explore { margin-top:18px; min-height:48px; font-size:15px; }
+  :root .svc-intro .svc-film { width:min(76%,270px); margin:12px 0 0; border-radius:20px; }
+  :root .svc-intro .svc-film video { border-radius:20px; }
+  :root .svc-intro .svc-film-label { font-size:10px; letter-spacing:.08em; }
+  :root .svc-intro .svc-heading { grid-template-columns:1fr; gap:22px; margin-bottom:28px; }
+  :root .svc-intro .svc-heading > p { font-size:16px; line-height:1.85; }
+  :root .svc-intro .svc-heading > p br { display:initial; }
+  :root .svc-intro .svc-editorial, :root .svc-intro .svc-expertise { grid-template-columns:1fr; gap:24px; }
+  :root .svc-intro .svc-editorial article, :root .svc-intro .svc-expertise article { padding-top:22px; }
+  :root .svc-intro .svc-editorial h3, :root .svc-intro .svc-expertise h3 { font-size:22px; line-height:1.5; margin:10px 0 12px; }
+  :root .svc-intro .svc-editorial p, :root .svc-intro .svc-expertise p { font-size:16px; line-height:1.85; }
+  :root .svc-intro .svc-section-note { grid-template-columns:1fr; gap:12px; margin-top:28px; }
+  :root .svc-intro .svc-section-note strong { font-size:18px; }
+  :root .svc-intro .svc-section-note p { font-size:16px; line-height:1.85; }
+  :root .svc-intro .svc-platform-layout { grid-template-columns:1fr; gap:28px; }
+  :root .svc-intro .svc-live-devices { width:min(100%,480px); justify-self:center; }
+  :root .svc-intro .svc-device-pair { padding:8px 40px 52px 0; }
+  :root .svc-intro .svc-live-devices .svc-phone { width:27%; bottom:23px; }
+  :root .svc-intro .svc-live-devices figcaption { justify-content:center; gap:4px 12px; text-align:center; font-size:13px; }
+  :root .svc-intro .svc-platform-layout .svc-app-support { grid-template-columns:1fr 1fr; gap:24px; }
+  :root .svc-intro .svc-app-support h3 { font-size:21px; margin:10px 0; }
+  :root .svc-intro .svc-app-support p { font-size:16px; line-height:1.85; }
+  :root .svc-intro .svc-footer { padding:56px 0 28px; }
+  :root .svc-intro .svc-footer h2 { font-size:clamp(24px,6vw,32px); }
+  :root .svc-intro .svc-channel-links { align-items:stretch; gap:0; margin:28px 0 20px; }
+  :root .svc-intro .svc-channel-links a { width:100%; padding:14px 10px; border-bottom:1px solid #e1eaf1; justify-content:flex-start; min-height:72px; }
+  :root .svc-intro .svc-channel-links a svg { margin-left:auto; }
+  :root .svc-intro .svc-footer-details { margin-top:28px; padding-top:22px; }
+  :root .svc-intro .svc-footer-details p { font-size:14px; line-height:1.9; }
+}
+@media (max-width:480px) {
+  :root .myauction-landing .myauction-branch-list { grid-template-columns:1fr; }
+  :root .myauction-landing .myauction-branch-list article { padding:18px 20px; }
+  :root .myauction-landing .myauction-information-feature { padding:22px 18px; }
+  :root .myauction-landing .myauction-platform-pillars > div { grid-template-columns:1fr; gap:6px; }
+  :root .svc-intro .svc-platform-layout .svc-app-support { grid-template-columns:1fr; gap:20px; }
+}
+@media (min-width:601px) and (max-width:900px) {
+  :root .svc-intro .svc-hero-grid { grid-template-columns:1fr .65fr; gap:28px; align-items:center; padding-top:154px; }
+  :root .svc-intro .svc-hero-type { font-size:clamp(29px,4vw,36px); }
+  :root .svc-intro .svc-film { width:100%; }
+  :root .svc-intro .svc-information-story, :root .svc-intro .svc-expertise { grid-template-columns:1fr 1fr; gap:28px; }
+  :root .myauction-landing .myauction-feature-identity { grid-template-columns:1fr 1fr; }
+}

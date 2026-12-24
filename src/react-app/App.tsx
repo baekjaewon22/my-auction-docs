@@ -80,6 +80,8 @@ const RoomReservation = lazy(() => import('./pages/RoomReservation'));
 const ContractTracker = lazy(() => import('./pages/ContractTracker'));
 const LinkReview = lazy(() => import('./pages/LinkReview'));
 const Print = lazy(() => import('./pages/Print'));
+const MyAuctionLanding = lazy(() => import('./pages/MyAuctionLanding'));
+const MyAuctionServices = lazy(() => import('./pages/MyAuctionServices'));
 const UnifiedBidHistory = lazy(() => import('./pages/UnifiedBidHistory'));
 const AuctionSchedule = lazy(() => import('./pages/AuctionSchedule'));
 const AuctionBidResultGate = lazy(() => import('./components/AuctionBidResultGate'));
@@ -591,6 +593,8 @@ export default function App() {
         <AuctionBidResultGate />
         <Routes>
         <Route path="/login" element={<Login />} />
+        <Route path="/my-auction" element={<MyAuctionLanding />} />
+        <Route path="/my-auction/services" element={<MyAuctionServices />} />
         {/* 인쇄 전용 (서버 Puppeteer가 접근) — 인증 불필요, printToken으로 데이터 조회 */}
         <Route path="/print/:docId" element={<Print />} />
         <Route
