@@ -11,6 +11,7 @@ import {
   type WithholdingSettlementItem,
 } from '../../shared/withholding-settlement';
 import { calculateFreelancerSettlement } from '../../shared/freelancer-settlement';
+import { salaryPaymentBasis } from '../../shared/salary-payment-basis';
 import {
   calculateVideoProductionWithholding,
   isExternalVideoProductionAssignee,
@@ -141,7 +142,11 @@ export default function EmployeePayrollListTab({ month, users }: { month: string
 
           const salary = Number(s.salary || accounting.salary || 0);
           const positionAllowance = Number(s.position_allowance || accounting.position_allowance || 0);
-          const basePay = Number(s.base_pay || salary + positionAllowance);
+          const { isNetSalary, basePay, insuranceDeduction } = salaryPaymentBasis({
+            salary,
+            position_allowance: positionAllowance,
+            net_salary: s.net_salary,
+          }, parseMoney(saved.deduction));
           const performanceBonus = Number(s.bonus || 0);
           const isCommission = accounting.pay_type === 'commission';
           const liveCaseAllowance = isCommission ? 0 : Number(salaryCaseAllowanceByUser[user.id] || 0);
@@ -158,8 +163,7 @@ export default function EmployeePayrollListTab({ month, users }: { month: string
           const commExtraRaw = Array.isArray(saved.commExtras)
             ? saved.commExtras.reduce((sum: number, item: any) => sum + parseMoney(item?.amount), 0)
             : 0;
-          const manualDeduction = parseMoney(saved.deduction)
-            + parseMoney(saved.extraDeduction);
+          const manualDeduction = insuranceDeduction + parseMoney(saved.extraDeduction);
           const commDeductionRaw = Array.isArray(saved.commDeductions)
             ? saved.commDeductions.reduce((sum: number, item: any) => sum + parseMoney(item?.amount), 0)
             : 0;
@@ -181,7 +185,10 @@ export default function EmployeePayrollListTab({ month, users }: { month: string
           let rowContractAward = contractAward;
           let rowExtraPay = manualExtraPay + commExtraRaw + terminationLeavePayout + externalVideoProductionIncome;
           let rowDeduction = deduction + externalVideoProductionWithholding;
-          let totalPay = payrollMoney(rowBasePay - rowDeduction + rowPerformanceBonus + rowCaseAllowance + rowContractAward + rowExtraPay + lawitgoNewSettlement, month);
+          const calculatedTotalPay = rowBasePay - rowDeduction + rowPerformanceBonus + rowCaseAllowance + rowContractAward + rowExtraPay + lawitgoNewSettlement;
+          let totalPay = isNetSalary
+            ? (userLocked ? savedPayrollNetPay(saved.net_pay ?? saved.payroll_snapshot?.manual?.net_pay) : null) ?? Math.round(calculatedTotalPay)
+            : payrollMoney(calculatedTotalPay, month);
 
           if (isCommission) {
             const rate = Number(accounting.commission_rate || 0);
@@ -268,8 +275,8 @@ export default function EmployeePayrollListTab({ month, users }: { month: string
           const withholdingAdjustment = withholdingSettlementAdjustment(withholdingSettlements);
           // 개인 정산서와 동일하게 음수 정산은 당월 지급액 0원, 차액은 익월 이월로 표시한다.
           // 저장 net_pay는 위에서 음수 원값을 유지하므로 이월 원장 계산에는 영향이 없다.
-          const displayedTotalPay = isCommission ? Math.max(totalPay, 0) : totalPay;
-          const carryoverAmount = isCommission ? Math.max(-totalPay, 0) : 0;
+          const displayedTotalPay = isCommission || isNetSalary ? Math.max(totalPay, 0) : totalPay;
+          const carryoverAmount = isCommission || isNetSalary ? Math.max(-totalPay, 0) : 0;
 
           return {
             user_id: user.id,
@@ -277,7 +284,7 @@ export default function EmployeePayrollListTab({ month, users }: { month: string
             department: payroll.user?.department || user.department || '',
             name: payroll.user?.name || user.name,
             position: payroll.user?.position_title || user.position_title || '',
-            pay_type: isCommission ? '비율제' : '급여제',
+            pay_type: isCommission ? '비율제' : isNetSalary ? '급여제 (세후 고정)' : '급여제',
             base_pay: rowBasePay,
             salary,
             position_allowance: positionAllowance,

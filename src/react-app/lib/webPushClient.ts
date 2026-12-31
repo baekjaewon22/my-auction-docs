@@ -1,3 +1,4 @@
+import { Capacitor } from '@capacitor/core';
 import { api } from '../api';
 
 export function webPushPostponeKey(userId: string): string {
@@ -30,7 +31,7 @@ export function webPushDeviceLabel(): string {
 }
 
 export function browserSupportsWebPush(): boolean {
-  return 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+  return !Capacitor.isNativePlatform() && 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
 }
 
 export function sameApplicationServerKey(

@@ -57,6 +57,9 @@ export default function UserManagement() {
   // 상세페이지 관련
   const [selectedUser, setSelectedUser] = useState<User | null>(null);
   const [salaryInput, setSalaryInput] = useState('');
+  const [salaryBasis, setSalaryBasis] = useState<'gross' | 'net'>('gross');
+  const [netSalaryInput, setNetSalaryInput] = useState('');
+  const [salaryBasisEdited, setSalaryBasisEdited] = useState(false);
   const [accountingEffectiveMonth, setAccountingEffectiveMonth] = useState(() => {
     const kst = new Date(Date.now() + 9 * 60 * 60 * 1000);
     return kst.toISOString().slice(0, 7);
@@ -266,6 +269,9 @@ export default function UserManagement() {
       setAlimBranches(new Set());
     }
     if (!canViewAccounting) return;
+    setSalaryBasis('gross');
+    setNetSalaryInput('');
+    setSalaryBasisEdited(false);
     // 총무보조 제한 대상: 회계 정보 로드 생략
     if (isRestrictedForViewer(u)) {
       setSalaryInput('');
@@ -286,6 +292,8 @@ export default function UserManagement() {
       const acc = accRes.account;
       setPreviousEmployeeAccount(accRes.previous_employee_account);
       setSalaryInput(acc?.salary?.toString() || '');
+      setSalaryBasis(acc?.net_salary != null ? 'net' : 'gross');
+      setNetSalaryInput(acc?.net_salary?.toString() || '');
       setGradeInput(acc?.grade || '');
       setPosAllowanceInput(acc?.position_allowance?.toString() || '0');
       setCardNumbers(u.card_number ? u.card_number.split(',').map((s: string) => s.trim()) : ['']);
@@ -314,10 +322,16 @@ export default function UserManagement() {
       alert('해당 직원의 급여·회계 정보 수정 권한이 없습니다.');
       return;
     }
+    const netSalary = payType === 'salary' && salaryBasis === 'net' ? Number(netSalaryInput) : null;
+    if (netSalary !== null && (!Number.isSafeInteger(netSalary) || netSalary <= 0)) {
+      alert('세후 고정 급여를 1원 이상 입력해 주세요.');
+      return;
+    }
     setSaving(true);
     try {
       const result = await api.accounting.update(selectedUser.id, {
         salary: payType === 'commission' ? 0 : (Number(salaryInput) || 0),
+        net_salary: salaryBasisEdited ? netSalary : undefined,
         grade: payType === 'commission' ? '' : gradeInput,
         position_allowance: Number(posAllowanceInput) || 0,
         pay_type: payType,
@@ -381,6 +395,9 @@ export default function UserManagement() {
       setSelectedUser(nextUser);
       setUsers(prev => prev.map(u => u.id === selectedUser.id ? nextUser : u));
       setSalaryInput(String(res.account.salary || salary));
+      setSalaryBasis('gross');
+      setNetSalaryInput('');
+      setSalaryBasisEdited(false);
       setGradeInput(res.account.grade || gradeInput);
       setPosAllowanceInput(String(res.account.position_allowance || positionAllowance || 0));
       setPayType('salary');
@@ -461,6 +478,9 @@ export default function UserManagement() {
       setSelectedUser(nextUser);
       setUsers(prev => prev.map(u => u.id === selectedUser.id ? nextUser : u));
       setSalaryInput('0');
+      setSalaryBasis('gross');
+      setNetSalaryInput('');
+      setSalaryBasisEdited(false);
       setGradeInput('');
       setPosAllowanceInput(String(res.account.position_allowance || 0));
       setPayType('commission');
@@ -786,7 +806,7 @@ export default function UserManagement() {
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(250px, 1fr))', gap: 20 }}>
                 {/* 급여 */}
                 <div>
-                  <label style={{ display: 'block', fontSize: '0.85rem', fontWeight: 600, marginBottom: 6, color: '#3c4043' }}>급여 (월급)</label>
+                  <label style={{ display: 'block', fontSize: '0.85rem', fontWeight: 600, marginBottom: 6, color: '#3c4043' }}>세전 기본급 (월급)</label>
                   <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
                     <input className="form-input" value={toMoneyDisplay(salaryInput)}
                       onChange={(e) => setSalaryInput(fromMoneyDisplay(e.target.value))}
@@ -794,6 +814,32 @@ export default function UserManagement() {
                     <span style={{ fontSize: '0.85rem', color: '#9aa0a6' }}>원</span>
                   </div>
                 </div>
+                {selectedUser.login_type !== 'freelancer' && (
+                  <div>
+                    <label className="form-label" htmlFor="user-salary-basis">급여 지급 기준</label>
+                    <select id="user-salary-basis" className="form-input" value={salaryBasis}
+                      onChange={(e) => {
+                        setSalaryBasis(e.target.value === 'net' ? 'net' : 'gross');
+                        setSalaryBasisEdited(true);
+                      }}
+                      disabled={!canEditAccounting} style={{ width: '100%' }}>
+                      <option value="gross">세전 기준</option>
+                      <option value="net">세후 고정</option>
+                    </select>
+                    {salaryBasis === 'net' && (
+                      <div style={{ marginTop: 8 }}>
+                        <label className="form-label" htmlFor="user-net-salary">세후 고정 급여 (원)</label>
+                        <input id="user-net-salary" className="form-input" value={toMoneyDisplay(netSalaryInput)}
+                          onChange={(e) => {
+                            setNetSalaryInput(fromMoneyDisplay(e.target.value));
+                            setSalaryBasisEdited(true);
+                          }}
+                          inputMode="numeric" disabled={!canEditAccounting} style={{ width: '100%' }} />
+                        <div style={{ fontSize: '0.75rem', marginTop: 6 }}>직급수당을 포함한 월 기본 실수령액입니다. 세전 기본급은 기준매출 산정에 사용합니다.</div>
+                      </div>
+                    )}
+                  </div>
+                )}
                 {/* 기준매출 */}
                 <div>
                   <label style={{ display: 'block', fontSize: '0.85rem', fontWeight: 600, marginBottom: 6, color: '#3c4043' }}>기준매출 (급여 x 1.3 x 4)</label>

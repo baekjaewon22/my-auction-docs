@@ -22,7 +22,7 @@
 	"vars": {
 		"ENVIRONMENT": "production",
 		"ALL_FOR_ONE_FRAME_ANCESTORS": "",
-		"CORS_ALLOWED_ORIGINS": ""
+		"CORS_ALLOWED_ORIGINS": "https://localhost"
 	},
 	"d1_databases": [
 		{

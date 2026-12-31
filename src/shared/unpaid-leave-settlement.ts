@@ -131,6 +131,7 @@ export async function calculateUnpaidLeavePayrollSettlement(
   month: string,
   salary: number,
   positionAllowance = 0,
+  netSalary: number | null = null,
 ): Promise<UnpaidLeavePayrollSettlement> {
   const range = monthRange(month);
   const leaveColumns = await getLeaveRequestColumnNames(db);
@@ -170,9 +171,10 @@ export async function calculateUnpaidLeavePayrollSettlement(
   const periods: UnpaidLeavePayrollSettlement['periods'] = [];
 
   const absenceDays = new Set<number>();
+  const lastCountedDay = netSalary === null ? range.payrollLastDay : range.monthDays;
   for (const row of absenceRows) {
     let coveredDays = 0;
-    for (let day = 1; day <= range.payrollLastDay; day += 1) {
+    for (let day = 1; day <= lastCountedDay; day += 1) {
       const date = `${month}-${String(day).padStart(2, '0')}`;
       if (date >= row.start_date && date <= row.end_date) {
         absenceDays.add(day);
@@ -222,16 +224,20 @@ export async function calculateUnpaidLeavePayrollSettlement(
     });
   }
 
-  const basePay = Number(salary || 0) + Number(positionAllowance || 0);
-  const absenceUnpaidDays = absenceDays.size;
-  const absencePaidDays = Math.max(range.payrollLastDay - absenceUnpaidDays, 0);
-  const absenceProratedBasePay = absenceRows.length
+  const basePay = netSalary ?? (Number(salary || 0) + Number(positionAllowance || 0));
+  const absenceUnpaidDays = Math.min(absenceDays.size, range.payrollBaseDays);
+  const absencePaidDays = netSalary === null
+    ? range.payrollLastDay - absenceUnpaidDays
+    : absenceDays.size === range.monthDays ? 0 : range.payrollBaseDays - absenceUnpaidDays;
+  const hasAbsence = netSalary === null ? absenceRows.length > 0 : absenceUnpaidDays > 0;
+  const absenceProratedBasePay = hasAbsence
     ? payrollMoney(basePay * absencePaidDays / range.payrollBaseDays, month)
     : 0;
-  const absenceBaseDeduction = absenceRows.length
+  const absenceBaseDeduction = hasAbsence
     ? Math.max(basePay - absenceProratedBasePay, 0)
     : 0;
-  const hourlyUnpaidDeduction = salary > 0 ? truncMoney((salary / 209) * hourlyUnpaidLeaveHours) : 0;
+  const hourlySalary = netSalary ?? salary;
+  const hourlyUnpaidDeduction = hourlySalary > 0 ? truncMoney((hourlySalary / 209) * hourlyUnpaidLeaveHours) : 0;
 
   return {
     unpaid_leave_hours: Math.round((hourlyUnpaidLeaveHours + absenceUnpaidDays * LEAVE_HOURS_PER_DAY) * 1000) / 1000,
@@ -239,9 +245,9 @@ export async function calculateUnpaidLeavePayrollSettlement(
     unpaid_leave_deduction: hourlyUnpaidDeduction + absenceBaseDeduction,
     hourly_unpaid_leave_hours: Math.round(hourlyUnpaidLeaveHours * 1000) / 1000,
     hourly_unpaid_leave_deduction: hourlyUnpaidDeduction,
-    leave_of_absence: absenceRows.length > 0,
-    absence_paid_days: absenceRows.length ? absencePaidDays : 0,
-    absence_unpaid_days: absenceRows.length ? absenceUnpaidDays : 0,
+    leave_of_absence: hasAbsence,
+    absence_paid_days: hasAbsence ? absencePaidDays : 0,
+    absence_unpaid_days: hasAbsence ? absenceUnpaidDays : 0,
     absence_base_deduction: absenceBaseDeduction,
     absence_prorated_base_pay: absenceProratedBasePay,
     payroll_base_days: range.payrollBaseDays,

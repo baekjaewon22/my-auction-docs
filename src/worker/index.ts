@@ -129,7 +129,14 @@ app.use('*', async (c, next) => {
 
 app.use('/api/*', cors({
   origin: (origin, c) => corsAllowedOrigins(c).includes(origin) ? origin : '',
-  allowHeaders: ['Content-Type', 'Authorization', 'X-Service-Token', 'X-AFO-Device-Key', 'X-Requested-With'],
+  allowHeaders: ['Content-Type', 'Authorization', 'X-Service-Token', 'X-AFO-Device-Key', 'X-Requested-With', 'X-Source-Page'],
+  allowMethods: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+  credentials: true,
+}));
+
+app.use('/card/*', cors({
+  origin: (origin, c) => corsAllowedOrigins(c).includes(origin) ? origin : '',
+  allowHeaders: ['Content-Type', 'Authorization', 'X-Requested-With'],
   allowMethods: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
   credentials: true,
 }));

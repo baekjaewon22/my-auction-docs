@@ -22,6 +22,7 @@ import {
   buildRequiredPayrollDeductions,
   canonicalizePayrollDeductions,
 } from '../../shared/payroll-deductions';
+import { salaryPaymentBasis } from '../../shared/salary-payment-basis';
 import {
   actualTransferAmount,
   normalizeWithholdingSettlements,
@@ -677,7 +678,8 @@ export default function Payroll({ initialTab = 'payroll', requireBranchSelection
   const lawitgoNewSettlementTotal = lawitgoNewSettlements.reduce((sum, item) => sum + (Number(item.amount) || 0), 0);
 
   // 공제/기타 반영 계산
-  const deductionNum = Number(deduction) || 0;
+  const insuranceDeduction = Number(deduction) || 0;
+  const { isNetSalary, basePay, insuranceDeduction: deductionNum } = salaryPaymentBasis(s, insuranceDeduction);
   const extraPayNum = Number(extraPay) || 0;
   const extraDeductionNum = Number(extraDeduction) || 0;
   const unpaidDeduction = s?.unpaid_leave_deduction || 0;
@@ -688,7 +690,6 @@ export default function Payroll({ initialTab = 'payroll', requireBranchSelection
   const terminationBaseDeduction = termination?.base_deduction || 0;
   const terminationLeavePayout = termination?.leave_payout || 0;
   const terminationLeaveDeduction = termination?.leave_deduction || 0;
-  const basePay = s ? s.salary + s.position_allowance : 0;
   const caseAllowanceIncludedInBonusBasis = s?.bonus_case_allowance_included_in_bonus_basis !== false;
   const afterDeduction = basePay - joiningBaseDeduction - terminationBaseDeduction - deductionNum - unpaidDeduction - extraDeductionNum - terminationLeaveDeduction;
   // 잠긴 월만 안건 수당 실지급 합산 — 미잠금/신규는 0(제외).
@@ -700,10 +701,14 @@ export default function Payroll({ initialTab = 'payroll', requireBranchSelection
     ? videoProductionIncome
     : 0;
   const externalVideoProductionWithholding = calculateVideoProductionWithholding(externalVideoProductionIncome);
-  const totalPay = s ? payrollMoney(afterDeduction + s.bonus + extraPayNum + terminationLeavePayout + caseAllowanceValue + contractAwardAmount + lawitgoNewSettlementTotal + externalVideoProductionIncome, selectedMonth) : 0;
+  const totalPayBeforeRounding = s ? afterDeduction + s.bonus + extraPayNum + terminationLeavePayout + caseAllowanceValue + contractAwardAmount + lawitgoNewSettlementTotal + externalVideoProductionIncome : 0;
+  const totalPay = isNetSalary ? Math.round(totalPayBeforeRounding) : payrollMoney(totalPayBeforeRounding, selectedMonth);
   const commExtraTotal = commExtras.reduce((sum, item) => sum + (Number(item.amount.replace(/[^0-9]/g, '')) || 0), 0);
   const commDeductionTotal = commDeductions.reduce((sum, item) => sum + (Number(item.amount.replace(/[^0-9]/g, '')) || 0), 0);
-  const salaryNetPay = payrollMoney(totalPay + commExtraTotal - commDeductionTotal - externalVideoProductionWithholding, selectedMonth);
+  const calculatedSalaryNetPay = totalPay + commExtraTotal - commDeductionTotal - externalVideoProductionWithholding;
+  const salaryNetPay = isNetSalary
+    ? (isLocked ? lockedNetPay : null) ?? Math.round(calculatedSalaryNetPay)
+    : payrollMoney(calculatedSalaryNetPay, selectedMonth);
   const withholdingSettlementItems = withholdingSettlementDrafts.flatMap((item): WithholdingSettlementItem[] => {
     const amount = Math.trunc(Number(item.amount.replace(/[^0-9]/g, '')) || 0);
     if (amount <= 0) return [];
@@ -1466,18 +1471,27 @@ export default function Payroll({ initialTab = 'payroll', requireBranchSelection
             {/* 급여 정산 */}
             <div className="payroll-section-title">급여 정산</div>
             <div className="payroll-bonus-box">
-              <div className="payroll-bonus-row">
-                <span>기본급여</span>
-                <span className="num">{fmtWon(s.salary)}</span>
-              </div>
-              <div className="payroll-bonus-row">
-                <span>직급수당</span>
-                <span className="num">{fmtWon(s.position_allowance)}</span>
-              </div>
-              <div className="payroll-bonus-row" style={{ borderTop: '1px solid #e8eaed' }}>
-                <span style={{ fontWeight: 600 }}>기본급+직급수당</span>
-                <span className="num" style={{ fontWeight: 600 }}>{fmtWon(basePay)}</span>
-              </div>
+              {isNetSalary ? (
+                <div className="payroll-bonus-row">
+                  <span>세후 고정 급여 (직급수당 포함)</span>
+                  <span className="num">{fmtWon(basePay)}</span>
+                </div>
+              ) : (
+                <>
+                  <div className="payroll-bonus-row">
+                    <span>기본급여</span>
+                    <span className="num">{fmtWon(s.salary)}</span>
+                  </div>
+                  <div className="payroll-bonus-row">
+                    <span>직급수당</span>
+                    <span className="num">{fmtWon(s.position_allowance)}</span>
+                  </div>
+                  <div className="payroll-bonus-row" style={{ borderTop: '1px solid #e8eaed' }}>
+                    <span style={{ fontWeight: 600 }}>기본급+직급수당</span>
+                    <span className="num" style={{ fontWeight: 600 }}>{fmtWon(basePay)}</span>
+                  </div>
+                </>
+              )}
               {joining && (
                 <>
                   <div className="payroll-bonus-row" style={{ borderTop: '1px solid #e8eaed', background: '#f8fbff' }}>
@@ -1526,9 +1540,9 @@ export default function Payroll({ initialTab = 'payroll', requireBranchSelection
                   )}
                 </>
               )}
-              <div className="payroll-bonus-row" style={{ color: '#d93025' }}>
-                <span>공제합계 (4대보험료 등)</span>
-                <span className="num">-{fmtWon(deductionNum)}</span>
+              <div className="payroll-bonus-row" style={isNetSalary ? undefined : { color: '#d93025' }}>
+                <span>{isNetSalary ? '4대보험료 등 (기록용)' : '공제합계 (4대보험료 등)'}</span>
+                <span className="num">{isNetSalary ? '' : '-'}{fmtWon(insuranceDeduction)}</span>
               </div>
               {(s.unpaid_leave_days > 0) && (
                 <div className="payroll-bonus-row" style={{ color: '#d93025' }}>
@@ -1700,7 +1714,7 @@ export default function Payroll({ initialTab = 'payroll', requireBranchSelection
                 {data.accounting.pay_type !== 'commission' && (
                   <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 14, marginBottom: 14 }}>
                     <div>
-                      <label className="form-label">공제합계 (4대보험료 등)</label>
+                      <label className="form-label">{isNetSalary ? '4대보험료 등 (기록용)' : '공제합계 (4대보험료 등)'}</label>
                       <input className="form-input" value={toMoneyDisplay(deduction)}
                         onChange={(e) => setDeduction(fromMoneyDisplay(e.target.value))} style={{ width: '100%' }} placeholder="공제 금액" />
                     </div>
@@ -2013,8 +2027,14 @@ export default function Payroll({ initialTab = 'payroll', requireBranchSelection
         const mNet = mSales - mRefund;
         const mContracts = s.contract_count;
         const mBonus = s.bonus; // 백엔드에서 짝수월만 계산
-        const mJoiningDeduction = joining?.base_deduction || 0;
-        const mTerminationNet = (termination?.leave_payout || 0) - (termination?.leave_deduction || 0) - (termination?.base_deduction || 0);
+        const grossBasePay = s.salary + s.position_allowance;
+        const mJoiningDeduction = joining && isNetSalary
+          ? grossBasePay - payrollMoney(grossBasePay * joining.worked_days / joining.payroll_base_days, selectedMonth)
+          : joining?.base_deduction || 0;
+        const mTerminationDeduction = termination && isNetSalary
+          ? grossBasePay - payrollMoney(grossBasePay * termination.worked_days / termination.month_days, selectedMonth)
+          : termination?.base_deduction || 0;
+        const mTerminationNet = (termination?.leave_payout || 0) - (termination?.leave_deduction || 0) - mTerminationDeduction;
         const mTotalPay = payrollMoney(s.salary + s.position_allowance + mBonus + mTerminationNet - mJoiningDeduction, selectedMonth);
         const mProfit = mNet - mTotalPay;
         const monthLabel = selectedMonth.replace('-', '년 ') + '월';

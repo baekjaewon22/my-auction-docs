@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect, useState } from 'react';
+import { Capacitor } from '@capacitor/core';
 import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { useAuthStore } from './store';
 import { api } from './api';
@@ -19,6 +20,8 @@ import {
 import { canManageVideoProduction } from '../shared/video-production';
 import { canViewMyStatistics } from '../shared/my-statistics-access';
 
+const signedOutHome = Capacitor.isNativePlatform() ? '/login' : '/my-auction';
+
 const lazyPage = <T extends Record<string, unknown>, K extends keyof T>(
   loader: () => Promise<T>,
   exportName: K,
@@ -34,6 +37,7 @@ const TeamList = lazy(() => import('./pages/TeamList'));
 const UserManagement = lazy(() => import('./pages/UserManagement'));
 const PhoneDirectory = lazy(() => import('./pages/PhoneDirectory'));
 const Profile = lazy(() => import('./pages/Profile'));
+const NotificationSettings = lazy(() => import('./pages/NotificationSettings'));
 const PersonalCalendar = lazy(() => import('./pages/PersonalCalendar'));
 const AuctionStoryAnomalies = lazy(() => import('./pages/AuctionStoryAnomalies'));
 const Journal = lazy(() => import('./pages/Journal'));
@@ -593,7 +597,7 @@ export default function App() {
         <AuctionBidResultGate />
         <Routes>
         {/* 세션 확인 후 공개 첫 화면과 직원 업무 화면을 분리한다. */}
-        <Route path="/" element={<Navigate to={user ? '/dashboard' : '/my-auction'} replace />} />
+        <Route path="/" element={<Navigate to={user ? '/dashboard' : signedOutHome} replace />} />
         <Route path="/login" element={<Login />} />
         <Route path="/my-auction" element={<MyAuctionLanding />} />
         <Route path="/my-auction/services" element={<MyAuctionServices />} />
@@ -632,6 +636,7 @@ export default function App() {
           <Route path="lawitgo-settlement-ledger" element={<AccountingRoute><LawitgoSettlementLedger /></AccountingRoute>} />
           <Route path="lawitgo-winning-admin" element={<MasterRoute><LawitgoWinningAdmin /></MasterRoute>} />
           <Route path="profile" element={<Profile />} />
+          <Route path="notification-settings" element={<NotificationSettings />} />
           <Route path="business-card" element={<BusinessCard />} />
           <Route path="personal-calendar" element={<PersonalCalendar />} />
           <Route

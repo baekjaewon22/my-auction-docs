@@ -1,6 +1,7 @@
 import type { CompanyHoliday } from '../shared/work-calendar.ts';
+import { runtimeUrl } from './lib/runtimeUrl.ts';
 
-const BASE = '/api';
+const BASE = runtimeUrl('/api');
 
 export interface AutomationGenerationLog {
   id: string;
@@ -385,7 +386,7 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
 
   const res = await fetch(`${BASE}${path}`, { ...options, headers });
 
-  if (res.status === 401) {
+  if (res.status === 401 && path !== '/auth/login') {
     localStorage.removeItem('token');
     // /auth/me는 loadUser에서 처리하므로 리다이렉트하지 않음
     if (!path.includes('/auth/me')) {
@@ -967,7 +968,7 @@ export const api = {
       fd.append('description', description);
       fd.append('file', file);
       fd.append('share_with', JSON.stringify(shareWith));
-      const res = await fetch('/api/minutes', {
+      const res = await fetch(runtimeUrl('/api/minutes'), {
         method: 'POST',
         headers: token ? { Authorization: `Bearer ${token}` } : {},
         body: fd,
@@ -976,7 +977,7 @@ export const api = {
       if (!res.ok) throw new Error(data?.error || '업로드 실패');
       return data as { success: boolean; id: string };
     },
-    downloadUrl: (id: string) => `/api/minutes/${id}/download`,
+    downloadUrl: (id: string) => runtimeUrl(`/api/minutes/${id}/download`),
     delete: (id: string) => request('/minutes/' + id, { method: 'DELETE' }),
     get: (id: string) => request<{ minute: any; shares: any[] }>('/minutes/' + id),
     convertTxt: (data: { title: string; raw_text: string; share_with?: string[] }) =>
@@ -1030,7 +1031,7 @@ export const api = {
       request<{ note: any; comments: any[]; attachments: any[] }>('/admin-notes/' + id + (options.trackView ? '?view=1' : '')),
     downloadAttachment: async (url: string) => {
       const token = getToken();
-      const res = await fetch(url, {
+      const res = await fetch(runtimeUrl(url), {
         headers: token ? { Authorization: `Bearer ${token}` } : {},
       });
       if (res.status === 401) {
@@ -1546,13 +1547,13 @@ export const api = {
   accounting: {
     list: () => request<{ accounts: import('./types').UserAccounting[] }>('/accounting'),
     get: (userId: string) => request<{
-      account: import('./types').UserAccounting | null;
+      account: (import('./types').UserAccounting & { net_salary: number | null }) | null;
       previous_employee_account: Pick<
         import('./types').UserAccounting,
         'salary' | 'standard_sales' | 'grade' | 'position_allowance'
       > & { effective_month?: string } | null;
     }>('/accounting/' + userId),
-    update: (userId: string, data: { salary?: number; grade?: string; position_allowance?: number; pay_type?: string; commission_rate?: number; ssn?: string; address?: string; effective_month?: string }) =>
+    update: (userId: string, data: { salary?: number; net_salary?: number | null; grade?: string; position_allowance?: number; pay_type?: string; commission_rate?: number; ssn?: string; address?: string; effective_month?: string }) =>
       request<{ success: boolean; salary: number; standard_sales: number; grade: string; effective_month: string; recalculation_required_periods: string[] }>('/accounting/' + userId, { method: 'PUT', body: JSON.stringify(data) }),
     updateGrade: (userId: string, grade: string) =>
       request('/accounting/' + userId + '/grade', { method: 'PUT', body: JSON.stringify({ grade }) }),

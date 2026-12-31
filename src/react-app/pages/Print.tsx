@@ -9,6 +9,7 @@ import { useParams, useSearchParams } from 'react-router-dom';
 import { signatureDisplayName } from '../../shared/signature-display';
 import { EXPENSE_RECEIPT_REPRESENTATIVE_STAMP, EXPENSE_RECEIPT_TEMPLATE_ID } from '../../shared/expense-receipt';
 import { sanitizeHtml } from '../lib/sanitizeHtml';
+import { runtimeUrl } from '../lib/runtimeUrl';
 
 interface Sig {
   id: string;
@@ -76,7 +77,7 @@ export default function Print() {
       setError(message);
       return;
     }
-    fetch(`/api/print/data/${docId}?token=${encodeURIComponent(token)}`)
+    fetch(runtimeUrl(`/api/print/data/${docId}?token=${encodeURIComponent(token)}`))
       .then(async r => {
         if (r.ok) return r.json();
         const text = await r.text().catch(() => '');
@@ -250,7 +251,7 @@ function ExpenseReceiptPrint({ doc, signatures, steps, attachments, approval, to
     {attachments.map((attachment, index) => <section key={attachment.id} style={{ width: '210mm', height: '297mm', padding: '12mm 15mm', boxSizing: 'border-box', pageBreakBefore: 'always', breakBefore: 'page', display: 'flex', flexDirection: 'column', fontFamily: '"Malgun Gothic", sans-serif' }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', borderBottom: '1px solid #d1d5db', paddingBottom: 5, marginBottom: 8, fontSize: '9pt' }}><strong>영수증 {index + 1}</strong><span>{attachment.file_name}</span></div>
       <div style={{ flex: 1, minHeight: 0, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-        <img alt={`영수증 ${index + 1}: ${attachment.file_name}`} src={`/api/print/expense-receipts/${encodeURIComponent(doc.id)}/attachments/${encodeURIComponent(attachment.id)}?token=${encodeURIComponent(token)}`} style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }} />
+        <img alt={`영수증 ${index + 1}: ${attachment.file_name}`} src={runtimeUrl(`/api/print/expense-receipts/${encodeURIComponent(doc.id)}/attachments/${encodeURIComponent(attachment.id)}?token=${encodeURIComponent(token)}`)} style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }} />
       </div>
     </section>)}
   </>;

@@ -8052,6 +8052,28 @@ input, textarea, select { font-family: inherit; font-size: inherit; }
   background: #fff;
 }
 
+.login-password-field { position: relative; }
+.login-form .login-password-field input { padding-inline-end: 48px; }
+
+.login-password-toggle {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: 0;
+  width: 44px;
+  display: grid;
+  place-items: center;
+  color: var(--gray-600);
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+}
+
+.login-password-toggle:focus-visible {
+  outline: 2px solid #174ea6;
+  outline-offset: -3px;
+  border-radius: 8px;
+}
+
 /* 이메일 인증 UI */
 .email-verify-row {
   display: flex; gap: 6px; align-items: center;

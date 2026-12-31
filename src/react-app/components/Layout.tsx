@@ -22,7 +22,7 @@ import {
   PanelLeftClose, PanelLeftOpen, UserPen, Menu, X, Archive, Network, BookOpen, DollarSign, BookOpenCheck, Receipt, CalendarCheck, PieChart, StickyNote, MessageSquare, DoorOpen, FileSignature, Briefcase, FileSpreadsheet,
   Scale, ExternalLink, Activity, Send, ShieldCheck,
   Moon, Sun, Video, Megaphone, Radar, ContactRound,
-  Settings,
+  Bell, Settings,
 } from 'lucide-react';
 
 // 명승 진단 바로가기 노출 페이지: 대시보드 + 마이페이지 하위 전부
@@ -419,6 +419,12 @@ export default function Layout() {
             </Link>
           </>
         )}
+        <div className="nav-divider" />
+        {!collapsed && <span className="nav-label">설정</span>}
+        <Link to="/notification-settings" className={`nav-item ${isActive('/notification-settings') ? 'active' : ''}`}
+          title="알림 설정" onClick={() => setMobileOpen(false)}>
+          <Bell size={18} /> {!collapsed && '알림 설정'}
+        </Link>
       </nav>
 
       <div className="sidebar-footer">

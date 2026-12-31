@@ -4,7 +4,7 @@ import { resolveSalesAttributionBranch } from '../lib/sales-attribution';
 import { authMiddleware, requireRole } from '../middleware/auth';
 import { branchAliases, isRestrictedAccountingBranch, normalizeBranchName, sameBranchName } from '../lib/branchAliases';
 import { confirmedSalesSql, pendingCardSettlementSql, recognizedSalesDateSql } from '../lib/sales-recognition';
-import { currentKstMonth, ensurePayTypeHistoryTable, normalizeYearMonth } from '../lib/pay-type-history';
+import { currentKstMonth, ensureNetSalaryColumn, ensurePayTypeHistoryTable, getPayTypeSnapshotForMonth, normalizeYearMonth } from '../lib/pay-type-history';
 import { classifyPayrollSavesFromMonth } from '../../shared/payroll-effective-month';
 import { SALES_EVALUATION_EMPLOYEE_FILTER, SALES_EVALUATION_EXCLUDED_USER_ID } from '../lib/sales-evaluation-eligibility';
 import { calculateVideoProductionNet, calculateVideoProductionWithholding } from '../../shared/video-production.ts';
@@ -1994,7 +1994,10 @@ accounting.get('/:userId', requireRole(...ACCOUNTING_ROLES), async (c) => {
   ]);
 
   return c.json({
-    account: account || null,
+    account: account ? {
+      ...account,
+      net_salary: (await getPayTypeSnapshotForMonth(db, userId, currentKstMonth())).net_salary,
+    } : null,
     previous_employee_account: previousEmployeeAccount || null,
   });
 });
@@ -2006,8 +2009,9 @@ accounting.put('/:userId', requireRole(...ACCOUNTING_ROLES), async (c) => {
   if (!(await canAccessUserAccounting(c.env.DB, viewer, userId))) {
     return c.json({ error: '해당 직원의 회계 정보 수정 권한이 없습니다.' }, 403);
   }
-  const { salary, grade, position_allowance, pay_type, commission_rate, ssn, address, effective_month } = await c.req.json<{
+  const { salary, net_salary, grade, position_allowance, pay_type, commission_rate, ssn, address, effective_month } = await c.req.json<{
     salary?: number;
+    net_salary?: number | null;
     grade?: string;
     position_allowance?: number;
     pay_type?: string;
@@ -2038,9 +2042,20 @@ accounting.put('/:userId', requireRole(...ACCOUNTING_ROLES), async (c) => {
   const newCommRate = commission_rate !== undefined ? commission_rate : (existing as any)?.commission_rate || 0;
   const newSsn = ssn !== undefined ? ssn : (existing as any)?.ssn || '';
   const newAddress = address !== undefined ? address : (existing as any)?.address || '';
-  const standardSales = Math.round(newSalary * 1.3 * 4);
+  const onlyNetSalaryChange = net_salary !== undefined && !!existing
+    && newSalary === (existing.salary || 0)
+    && newGrade === (existing.grade || '')
+    && newAllowance === (existing.position_allowance || 0)
+    && newPayType === (existing.pay_type || 'salary')
+    && newCommRate === (existing.commission_rate || 0)
+    && newSsn === (existing.ssn || '')
+    && newAddress === (existing.address || '');
+  const standardSales = onlyNetSalaryChange ? Number(existing.standard_sales || 0) : Math.round(newSalary * 1.3 * 4);
   if (!['salary', 'commission'].includes(String(newPayType))) {
     return c.json({ error: '정산유형은 급여제 또는 비율제만 선택할 수 있습니다.' }, 400);
+  }
+  if (net_salary != null && (newPayType !== 'salary' || !Number.isSafeInteger(net_salary) || net_salary <= 0)) {
+    return c.json({ error: '세후 고정 급여는 급여제 직원에게 1원 이상의 정수로 설정해야 합니다.' }, 400);
   }
   const expectedPayType = (user.login_type || 'employee') === 'freelancer' ? 'commission' : 'salary';
   const existingPayType = (existing as any)?.pay_type;
@@ -2079,7 +2094,7 @@ accounting.put('/:userId', requireRole(...ACCOUNTING_ROLES), async (c) => {
     }, 409);
   }
 
-  await ensurePayTypeHistoryTable(db);
+  await ensureNetSalaryColumn(db);
   const latestHistory = await db.prepare(`
     SELECT effective_month
     FROM user_pay_type_history
@@ -2087,9 +2102,9 @@ accounting.put('/:userId', requireRole(...ACCOUNTING_ROLES), async (c) => {
     ORDER BY effective_month DESC, created_at DESC, rowid DESC
     LIMIT 1
   `).bind(userId).first<{ effective_month: string }>();
-  const shouldUpdateCurrentAccount = !existing
+  const shouldUpdateCurrentAccount = !onlyNetSalaryChange && (!existing
     || !latestHistory?.effective_month
-    || effectiveMonth >= latestHistory.effective_month;
+    || effectiveMonth >= latestHistory.effective_month);
   const accountingStatement = !shouldUpdateCurrentAccount
     ? null
     : existing
@@ -2104,10 +2119,12 @@ accounting.put('/:userId', requireRole(...ACCOUNTING_ROLES), async (c) => {
   const historyStatement = db.prepare(`
     INSERT OR REPLACE INTO user_pay_type_history (
       id, user_id, effective_month, pay_type, commission_rate, salary, standard_sales,
-      grade, position_allowance, source, changed_by
+      grade, position_allowance, net_salary, source, changed_by
     ) VALUES (
       COALESCE((SELECT id FROM user_pay_type_history WHERE user_id = ? AND effective_month = ? AND source = 'accounting_update'), ?),
-      ?, ?, ?, ?, ?, ?, ?, ?, 'accounting_update', ?
+      ?, ?, ?, ?, ?, ?, ?, ?,
+      COALESCE(?, (SELECT net_salary FROM user_pay_type_history WHERE user_id = ? AND effective_month = ? AND source = 'accounting_update')),
+      'accounting_update', ?
     )
   `).bind(
     userId,
@@ -2121,6 +2138,9 @@ accounting.put('/:userId', requireRole(...ACCOUNTING_ROLES), async (c) => {
     standardSales,
     newGrade,
     newAllowance,
+    net_salary === undefined ? null : net_salary ?? 0,
+    userId,
+    effectiveMonth,
     viewer.sub || '',
   );
   const snapshotInvalidationStatements = affectedPayroll.recalculable.map((period) => db.prepare(`
@@ -2171,7 +2191,7 @@ accounting.put('/:userId/grade', requireRole(...ACCOUNTING_ROLES), async (c) => 
   const existing = await db.prepare('SELECT * FROM user_accounting WHERE user_id = ?').bind(userId).first();
   if (!existing) return c.json({ error: '회계 정보가 없습니다.' }, 404);
 
-  await ensurePayTypeHistoryTable(db);
+  await ensureNetSalaryColumn(db);
   const effectiveMonth = currentKstMonth();
   await db.batch([
     db.prepare(`
@@ -2180,10 +2200,12 @@ accounting.put('/:userId/grade', requireRole(...ACCOUNTING_ROLES), async (c) => 
     db.prepare(`
       INSERT OR REPLACE INTO user_pay_type_history (
         id, user_id, effective_month, pay_type, commission_rate, salary, standard_sales,
-        grade, position_allowance, source, changed_by
+        grade, position_allowance, net_salary, source, changed_by
       ) VALUES (
         COALESCE((SELECT id FROM user_pay_type_history WHERE user_id = ? AND effective_month = ? AND source = 'accounting_update'), ?),
-        ?, ?, ?, ?, ?, ?, ?, ?, 'accounting_update', ?
+        ?, ?, ?, ?, ?, ?, ?, ?,
+        (SELECT net_salary FROM user_pay_type_history WHERE user_id = ? AND effective_month = ? AND source = 'accounting_update'),
+        'accounting_update', ?
       )
     `).bind(
       userId,
@@ -2197,6 +2219,8 @@ accounting.put('/:userId/grade', requireRole(...ACCOUNTING_ROLES), async (c) => 
       Number((existing as any).standard_sales || 0),
       grade,
       Number((existing as any).position_allowance || 0),
+      userId,
+      effectiveMonth,
       viewer.sub || '',
     ),
   ]);

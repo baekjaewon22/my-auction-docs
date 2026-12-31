@@ -1,10 +1,10 @@
-import { useState } from 'react';
+import { useLayoutEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuthStore } from '../store';
 import { api } from '../api';
 import Select, { toOptions } from '../components/Select';
 import { useBranches } from '../hooks/useBranches';
-import { ChevronDown, ChevronUp } from 'lucide-react';
+import { ChevronDown, ChevronUp, Eye, EyeOff } from 'lucide-react';
 import { MIN_PASSWORD_LENGTH } from '../../shared/password-security';
 const SAVED_CRED_KEY = 'myauction_saved_cred';
 const LAST_LOGIN_TYPE_KEY = 'myauction_last_login_type';
@@ -208,6 +208,7 @@ export default function Login() {
   const [isRegister, setIsRegister] = useState(false);
   const [email, setEmail] = useState(savedEmail);
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [passwordConfirm, setPasswordConfirm] = useState('');
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
@@ -234,6 +235,23 @@ export default function Login() {
   const [countdown, setCountdown] = useState(0);
   const { login } = useAuthStore();
   const navigate = useNavigate();
+
+  useLayoutEffect(() => {
+    const root = document.documentElement;
+    const previousTheme = root.dataset.theme;
+    const previousColorScheme = root.style.colorScheme;
+    const themeColor = document.querySelector('meta[name="theme-color"]');
+    const previousThemeColor = themeColor?.getAttribute('content');
+    root.dataset.theme = 'light';
+    root.style.colorScheme = 'light';
+    themeColor?.setAttribute('content', '#174ea6');
+    return () => {
+      if (previousTheme === undefined) delete root.dataset.theme;
+      else root.dataset.theme = previousTheme;
+      root.style.colorScheme = previousColorScheme;
+      if (previousThemeColor != null) themeColor?.setAttribute('content', previousThemeColor);
+    };
+  }, []);
 
 
 
@@ -276,6 +294,7 @@ export default function Login() {
 
   const resetForm = () => {
     setIsRegister(!isRegister); setError(''); setSuccess('');
+    setShowPassword(false);
     setAgreePrivacy(false); setAgreeTerms(false);
     setShowPrivacy(false); setShowTerms(false);
     setForgotMode(false);
@@ -398,8 +417,16 @@ export default function Login() {
           </div>
 
           <div className="form-group">
-            <label>비밀번호 *</label>
-            <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="비밀번호를 입력하세요" required />
+            <label htmlFor="login-password">비밀번호 *</label>
+            <div className="login-password-field">
+              <input id="login-password" type={showPassword ? 'text' : 'password'} value={password}
+                onChange={(e) => setPassword(e.target.value)} placeholder="비밀번호를 입력하세요"
+                autoComplete={isRegister ? 'new-password' : 'current-password'} autoCapitalize="none" spellCheck={false} required />
+              <button type="button" className="login-password-toggle" onClick={() => setShowPassword(value => !value)}
+                aria-label={showPassword ? '비밀번호 숨기기' : '비밀번호 보기'} aria-pressed={showPassword}>
+                {showPassword ? <EyeOff size={19} aria-hidden="true" /> : <Eye size={19} aria-hidden="true" />}
+              </button>
+            </div>
           </div>
           {isRegister && (
             <div className="form-group">

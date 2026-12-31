@@ -7,6 +7,7 @@ import Select from '../components/Select';
 import { normalizeBranchName, sameBranchName } from '../lib/branchAliases';
 import { flattenUserOptions, groupUserOptions } from '../lib/userSelectOptions';
 import { sanitizeHtml } from '../lib/sanitizeHtml';
+import { runtimeUrl } from '../lib/runtimeUrl';
 
 const PdfCanvasViewer = lazy(() => import('../components/PdfCanvasViewer'));
 
@@ -197,7 +198,7 @@ export default function MeetingMinutes() {
 
     try {
       const token = localStorage.getItem('token');
-      const res = await fetch(`/api/minutes/${item.id}/download`, {
+      const res = await fetch(runtimeUrl(`/api/minutes/${item.id}/download`), {
         headers: token ? { Authorization: `Bearer ${token}` } : {},
       });
       if (!res.ok) throw new Error('PDF 로드 실패');
@@ -219,7 +220,7 @@ export default function MeetingMinutes() {
   const handleDownload = async (item: MinuteItem) => {
     try {
       const token = localStorage.getItem('token');
-      const res = await fetch(`/api/minutes/${item.id}/download`, {
+      const res = await fetch(runtimeUrl(`/api/minutes/${item.id}/download`), {
         headers: token ? { Authorization: `Bearer ${token}` } : {},
       });
       if (!res.ok) throw new Error('다운로드 실패');

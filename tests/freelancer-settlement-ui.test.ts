@@ -40,8 +40,8 @@ test('프리랜서 합계에는 계약포상을 표시하고 저장 net_pay에�
 test('잠긴 과거 정산은 저장된 net_pay를 우선하고 안건수당 지급 정책은 유지한다', () => {
   assert.match(payrollPage, /const finalPay = isLocked[\s\S]*?lockedNetPay \?\? legacyLockedNetPay \?\? settlement\.netPay/);
   assert.match(payrollList, /userLocked[\s\S]*?lockedSavedNetPay \?\? legacyLockedNetPay \?\? settlement\.netPay/);
-  assert.match(payrollList, /const displayedTotalPay = isCommission \? Math\.max\(totalPay, 0\) : totalPay/);
-  assert.match(payrollList, /const carryoverAmount = isCommission \? Math\.max\(-totalPay, 0\) : 0/);
+  assert.match(payrollList, /const displayedTotalPay = isCommission \|\| isNetSalary \? Math\.max\(totalPay, 0\) : totalPay/);
+  assert.match(payrollList, /const carryoverAmount = isCommission \|\| isNetSalary \? Math\.max\(-totalPay, 0\) : 0/);
   assert.match(payrollList, /\(이월 \{fmt\(row\.carryover_amount\)\}원\)/);
   assert.match(payrollPage, /const legacyLockedNetPay = isLocked && lockedNetPay === null[\s\S]*?calculateFreelancerSettlement\(\{[\s\S]*?settlementIncome:[\s\S]*?\}\)\.netPay/);
   assert.match(payrollPage, /const caseAllowanceValue = isLocked \? \(caseAllowance\?\.bonus \|\| 0\) : 0/);

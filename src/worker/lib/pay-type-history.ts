@@ -6,6 +6,7 @@ export type PayTypeHistorySnapshot = {
   pay_type: PayType;
   commission_rate: number;
   salary: number;
+  net_salary?: number | null;
   standard_sales: number;
   grade: string;
   position_allowance: number;
@@ -22,6 +23,7 @@ export async function ensurePayTypeHistoryTable(db: D1Database): Promise<void> {
       pay_type TEXT NOT NULL CHECK (pay_type IN ('salary', 'commission')),
       commission_rate REAL NOT NULL DEFAULT 0,
       salary INTEGER NOT NULL DEFAULT 0,
+      net_salary INTEGER,
       standard_sales INTEGER NOT NULL DEFAULT 0,
       grade TEXT NOT NULL DEFAULT '',
       position_allowance INTEGER NOT NULL DEFAULT 0,
@@ -35,6 +37,19 @@ export async function ensurePayTypeHistoryTable(db: D1Database): Promise<void> {
     CREATE INDEX IF NOT EXISTS idx_user_pay_type_history_user_month
     ON user_pay_type_history(user_id, effective_month)
     `).run();
+  });
+}
+
+export function ensureNetSalaryColumn(db: D1Database): Promise<void> {
+  return ensureDatabaseTask(db, 'pay-type-history-net-salary', async () => {
+    await ensurePayTypeHistoryTable(db);
+    const columns = await db.prepare('PRAGMA table_info(user_pay_type_history)').all<{ name: string }>();
+    if (columns.results.some(column => column.name === 'net_salary')) return;
+    try {
+      await db.prepare('ALTER TABLE user_pay_type_history ADD COLUMN net_salary INTEGER').run();
+    } catch (error) {
+      if (!/duplicate column name: net_salary/i.test(String(error))) throw error;
+    }
   });
 }
 
@@ -68,7 +83,7 @@ export async function getPayTypeSnapshotForMonth(
   month: string,
   fallback: Partial<PayTypeHistorySnapshot> = {},
 ): Promise<PayTypeHistorySnapshot> {
-  await ensurePayTypeHistoryTable(db);
+  await ensureNetSalaryColumn(db);
   const row = await db.prepare(`
     SELECT pay_type, commission_rate, salary, standard_sales, grade, position_allowance, effective_month
     FROM user_pay_type_history
@@ -84,11 +99,21 @@ export async function getPayTypeSnapshotForMonth(
     LIMIT 1
   `).bind(userId).first<any>();
   const resolved = row || earliestRow;
+  // NULL inherits the last explicit setting. Zero explicitly restores gross payroll.
+  const netSalarySetting = row?.pay_type === 'salary' ? await db.prepare(`
+    SELECT CASE WHEN pay_type = 'commission' OR source = 'employee_conversion' THEN 0 ELSE net_salary END AS amount
+    FROM user_pay_type_history
+    WHERE user_id = ? AND effective_month <= ?
+      AND (net_salary IS NOT NULL OR pay_type = 'commission' OR source = 'employee_conversion')
+    ORDER BY effective_month DESC, created_at DESC, rowid DESC
+    LIMIT 1
+  `).bind(userId, month).first<{ amount: number }>() : null;
 
   return {
     pay_type: (resolved?.pay_type || fallback.pay_type || 'salary') as PayType,
     commission_rate: Number(resolved?.commission_rate ?? fallback.commission_rate ?? 0),
     salary: Number(resolved?.salary ?? fallback.salary ?? 0),
+    net_salary: netSalarySetting?.amount || null,
     standard_sales: Number(resolved?.standard_sales ?? fallback.standard_sales ?? 0),
     grade: String(resolved?.grade ?? fallback.grade ?? ''),
     position_allowance: Number(resolved?.position_allowance ?? fallback.position_allowance ?? 0),

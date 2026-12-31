@@ -5,6 +5,7 @@ CREATE TABLE IF NOT EXISTS user_pay_type_history (
   pay_type TEXT NOT NULL CHECK (pay_type IN ('salary', 'commission')),
   commission_rate REAL NOT NULL DEFAULT 0,
   salary INTEGER NOT NULL DEFAULT 0,
+  net_salary INTEGER,
   standard_sales INTEGER NOT NULL DEFAULT 0,
   grade TEXT NOT NULL DEFAULT '',
   position_allowance INTEGER NOT NULL DEFAULT 0,

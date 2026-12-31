@@ -4,6 +4,7 @@ import test from 'node:test';
 import Database from 'better-sqlite3';
 import { sumApprovedLeave } from '../src/shared/leave-balance.ts';
 import { calculateUnpaidLeavePayrollSettlement } from '../src/shared/unpaid-leave-settlement.ts';
+import { salaryPaymentBasis } from '../src/shared/salary-payment-basis.ts';
 
 function d1FromSqlite(db: Database.Database): D1Database {
   return {
@@ -164,4 +165,32 @@ test('단기 무급휴가가 월을 걸치면 해당 월과 겹치는 영업일�
   assert.equal(settlement.hourly_unpaid_leave_hours, 8);
   assert.equal(settlement.unpaid_leave_days, 1);
   assert.equal(settlement.unpaid_leave_deduction, Math.trunc((3_050_000 / 209 * 8) / 10) * 10);
+});
+
+test('세후 고정 급여는 보험료와 직급수당을 중복 차감·합산하지 않는다', () => {
+  const summary = { salary: 3_450_000, position_allowance: 200_000, net_salary: 4_000_000 };
+  for (const insurance of [300_000, 400_000, 500_000]) {
+    const basis = salaryPaymentBasis(summary, insurance);
+    assert.equal(basis.basePay - basis.insuranceDeduction, 4_000_000);
+  }
+  const gross = salaryPaymentBasis({ ...summary, net_salary: null }, 400_000);
+  assert.equal(gross.basePay - gross.insuranceDeduction, 3_250_000);
+});
+
+test('세후 고정 급여에서 월말을 포함한 육아휴직 13일은 30일 기준으로 공제한다', async (t) => {
+  const db = createLeaveSettlementDb();
+  t.after(() => db.close());
+  db.exec(`
+    INSERT INTO leave_requests VALUES
+      ('parental', 'user-1', '특별휴가', '2026-12-19', '2027-02-28', 400, 50, '[무급] 육아휴직', 'approved'),
+      ('overlap', 'user-1', '특별휴가', '2026-12-19', '2026-12-21', 24, 3, '[무급] 육아휴직', 'approved')
+  `);
+  const d1 = d1FromSqlite(db);
+  const december = await calculateUnpaidLeavePayrollSettlement(d1, 'user-1', '2026-12', 3_450_000, 200_000, 4_000_000);
+  assert.equal(december.absence_unpaid_days, 13);
+  assert.equal(december.absence_paid_days, 17);
+  assert.equal(4_000_000 - december.unpaid_leave_deduction, 2_266_660);
+  const february = await calculateUnpaidLeavePayrollSettlement(d1, 'user-1', '2027-02', 3_450_000, 200_000, 4_000_000);
+  assert.equal(february.absence_paid_days, 0);
+  assert.equal(february.unpaid_leave_deduction, 4_000_000);
 });

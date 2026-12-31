@@ -41,7 +41,10 @@ test('운영 보안 헤더·동일출처 CORS·일반화된 오류 응답을 적
   assert.doesNotMatch(worker, /return c\.json\(\{ error: err\.message/);
   assert.match(headers, /Strict-Transport-Security/);
   assert.equal(wrangler.vars.ALL_FOR_ONE_FRAME_ANCESTORS, '');
-  assert.equal(wrangler.vars.CORS_ALLOWED_ORIGINS, '');
+  assert.equal(wrangler.vars.CORS_ALLOWED_ORIGINS, 'https://localhost');
+  assert.match(worker, /app\.use\('\/card\/\*', cors\(\{/);
+  assert.match(worker, /app\.use\('\/api\/\*', cors\(\{[^}]*allowHeaders:\s*\[[^\]]*'X-Source-Page'/);
+  assert.match(worker, /corsAllowedOrigins\(c\)\.includes\(origin\) \? origin : ''/);
 });
 
 test('중간 위험 API는 당사자·지사·사용자 범위를 강제한다', () => {

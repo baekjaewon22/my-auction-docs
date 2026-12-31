@@ -1,9 +1,14 @@
 (function () {
   try {
     var saved = localStorage.getItem('theme');
-    var theme = saved === 'dark' || saved === 'light'
-      ? saved
-      : (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+    var isNative = window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform();
+    var path = location.pathname.replace(/\/+$/, '') || '/';
+    var forceLight = path === '/login' || (isNative && path === '/');
+    var theme = 'light';
+    if (!forceLight) {
+      if (saved === 'dark' || saved === 'light') theme = saved;
+      else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) theme = 'dark';
+    }
     document.documentElement.dataset.theme = theme;
     document.documentElement.style.colorScheme = theme;
     var meta = document.querySelector('meta[name="theme-color"]');

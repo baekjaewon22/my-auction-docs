@@ -3,11 +3,12 @@ import { Save, Pencil, Trash2, ExternalLink, Download } from 'lucide-react';
 import { blankCard, defaultCardWriting, fixedCardFields, cardColors, socialLabels, type SocialField, type BusinessCard as Card } from '../../shared/business-card';
 import './BusinessCard.css';
 import { defaultCardMessage, renderCardMessage, editCardMessage } from '../../shared/business-card-message';
+import { runtimeUrl } from '../lib/runtimeUrl';
 
 type Stats = {visits:number;visitors:number;phone:number;kakao:number;saves:number};
 type CardOwner = {id:string;name:string;department:string;position_title:string;branch:string;role:string};
 async function request(path:string, body?:unknown, method='POST') {
-  const response=await fetch('/card/manage/'+path,{method:body===undefined?(method==='POST'?'GET':method):method,headers:{'Content-Type':'application/json',Authorization:`Bearer ${localStorage.getItem('token') || ''}`},body:body===undefined?undefined:JSON.stringify(body)});
+  const response=await fetch(runtimeUrl('/card/manage/'+path),{method:body===undefined?(method==='POST'?'GET':method):method,headers:{'Content-Type':'application/json',Authorization:`Bearer ${localStorage.getItem('token') || ''}`},body:body===undefined?undefined:JSON.stringify(body)});
   if(!response.ok) { const error=await response.text(); try{throw new Error(JSON.parse(error).error)}catch(e){if(e instanceof SyntaxError)throw new Error('요청에 실패했습니다. 다시 시도해 주세요.');throw e} }
   return response;
 }
@@ -40,7 +41,7 @@ export default function BusinessCard() {
   }
   useEffect(()=>{void load()},[]);
   async function save(action:string){if(operationLock.current||!ready)return;operationLock.current=true;setBusy(true);try{const data=await (await request(ownerPath(),{card,action},'PUT')).json();setSlug(data.slug);setPublished(data.published);setExists(true);setCard(data.card);savedSnapshot.current=JSON.stringify(data.card);if(action==='publish')setEditing(false);setMessage(action==='save'?'초안을 저장했습니다. 공개 명함은 변경되지 않습니다.':action==='publish'?'최종 저장했습니다. 공개 명함에 반영되었습니다.':'명함을 비공개로 전환했습니다.')}catch(e){setMessage(String(e))}finally{operationLock.current=false;setBusy(false)}}
-  const publicUrl=slug&&published?`${location.origin}/card/${slug}`:'';
+  const publicUrl=slug&&published?runtimeUrl(`/card/${slug}`):'';
   const deliveryUrl=publicUrl||'명함 공개 후 주소가 자동으로 들어갑니다';
   const deliveryPreview=renderCardMessage(deliveryTemplate,card,deliveryUrl);
   async function copyDelivery(text:string){setMessage('');try{await navigator.clipboard.writeText(text);setMessage('복사했습니다. 문자 또는 카카오톡에 붙여 넣으세요.')}catch{setMessage('복사하지 못했습니다. 아래 내용을 선택해 직접 복사해 주세요.')}}

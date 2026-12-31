@@ -1,4 +1,5 @@
 import { useState, useRef } from 'react';
+import { Link } from 'react-router-dom';
 import { useAuthStore } from '../store';
 import { api } from '../api';
 import { ROLE_LABELS } from '../types';
@@ -7,7 +8,6 @@ import Select, { toOptions } from '../components/Select';
 import { useDepartments } from '../hooks/useDepartments';
 import { useBranches } from '../hooks/useBranches';
 import { Trash2, Pencil } from 'lucide-react';
-import WebPushSettings from '../components/WebPushSettings';
 import { MIN_PASSWORD_LENGTH } from '../../shared/password-security';
 
 const SIG_KEY = 'myauction_saved_signature';
@@ -280,7 +280,9 @@ export default function Profile() {
           )}
         </div>
 
-        <WebPushSettings />
+        <div className="profile-section">
+          <Link to="/notification-settings" className="btn">알림 설정</Link>
+        </div>
 
         {message && (
           <div className={`alert ${message.includes('저장') ? 'alert-success' : 'alert-error'}`}>

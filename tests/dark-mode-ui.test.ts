@@ -1,6 +1,28 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { runInNewContext } from 'node:vm';
+
+test('login starts light without replacing the saved dashboard theme', () => {
+  const init = readFileSync('public/theme-init.js', 'utf8');
+  for (const [pathname, native, expected] of [
+    ['/login', false, 'light'],
+    ['/', true, 'light'],
+    ['/dashboard', true, 'dark'],
+    ['/notification-settings', false, 'dark'],
+  ] as const) {
+    const documentElement = { dataset: { theme: '' }, style: { colorScheme: '' } };
+    const localStorage = { getItem: () => 'dark', setItem: () => assert.fail('Theme preference was rewritten') };
+    runInNewContext(init, {
+      document: { documentElement, querySelector: () => null },
+      location: { pathname },
+      localStorage,
+      window: { Capacitor: { isNativePlatform: () => native }, matchMedia: () => ({ matches: true }) },
+    });
+    assert.equal(documentElement.dataset.theme, expected);
+    assert.equal(documentElement.style.colorScheme, expected);
+  }
+});
 
 test('layout provides a persisted dark-mode toggle on desktop and mobile', () => {
   const layout = readFileSync('src/react-app/components/Layout.tsx', 'utf8');

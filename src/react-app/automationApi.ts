@@ -1,8 +1,10 @@
 import { AUTOMATION_AGENT_VERSION } from '../shared/automation-agent-version';
 
-const AUTOMATION_API_BASE = (import.meta.env.VITE_AUTOMATION_API_BASE || '/api').replace(/\/$/, '');
+import { runtimeUrl } from './lib/runtimeUrl.ts';
+
+const AUTOMATION_API_BASE = (import.meta.env.VITE_AUTOMATION_API_BASE || runtimeUrl('/api')).replace(/\/$/, '');
 const AUTOMATION_WS_BASE = (import.meta.env.VITE_AUTOMATION_WS_BASE || '').replace(/\/$/, '');
-const AUTOMATION_AGENT_INSTALLER_URL = import.meta.env.VITE_AUTOMATION_AGENT_INSTALLER_URL || '/api/report/agent-installer';
+const AUTOMATION_AGENT_INSTALLER_URL = import.meta.env.VITE_AUTOMATION_AGENT_INSTALLER_URL || runtimeUrl('/api/report/agent-installer');
 export const REQUIRED_AUTOMATION_AGENT_VERSION = import.meta.env.VITE_REQUIRED_AUTOMATION_AGENT_VERSION || AUTOMATION_AGENT_VERSION;
 
 function getToken(): string | null {
@@ -127,7 +129,7 @@ export async function checkAutomationAgent(): Promise<AutomationAgentStatus> {
   const checkedAt = new Date().toISOString();
 
   try {
-    const latestRes = await fetch(`/api/report/agent-version?_=${Date.now()}`, {
+    const latestRes = await fetch(runtimeUrl(`/api/report/agent-version?_=${Date.now()}`), {
       method: 'GET',
       cache: 'no-store',
       headers: authHeaders({

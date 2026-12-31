@@ -91,6 +91,7 @@ async function buildTerminationSettlement(
   month: string,
   salary: number,
   positionAllowance: number,
+  netSalary: number | null = null,
 ): Promise<Record<string, any> | null> {
   if (String(user?.role || '') !== 'resigned') return null;
 
@@ -102,7 +103,7 @@ async function buildTerminationSettlement(
   const monthNumber = Number(monthText);
   const monthDays = new Date(year, monthNumber, 0).getDate();
   const resignedDay = Math.min(Math.max(Number(resignedDate.slice(8, 10)) || 1, 1), monthDays);
-  const basePay = Number(salary || 0) + Number(positionAllowance || 0);
+  const basePay = netSalary ?? (Number(salary || 0) + Number(positionAllowance || 0));
   const proratedBasePay = payrollMoney(basePay * resignedDay / monthDays, month);
   const baseDeduction = Math.max(basePay - proratedBasePay, 0);
 
@@ -148,6 +149,7 @@ function buildJoiningSettlement(
   month: string,
   salary: number,
   positionAllowance: number,
+  netSalary: number | null = null,
 ): Record<string, any> | null {
   const hireDate = String(user?.hire_date || '').slice(0, 10);
   if (!/^\d{4}-\d{2}-\d{2}$/.test(hireDate) || hireDate.slice(0, 7) !== month) return null;
@@ -161,7 +163,7 @@ function buildJoiningSettlement(
 
   const payrollBaseDays = 30;
   const workedDays = Math.min(Math.max(monthDays - hireDay + 1, 0), payrollBaseDays);
-  const basePay = Number(salary || 0) + Number(positionAllowance || 0);
+  const basePay = netSalary ?? (Number(salary || 0) + Number(positionAllowance || 0));
   const proratedBasePay = payrollMoney(basePay * workedDays / payrollBaseDays, month);
   const baseDeduction = Math.max(basePay - proratedBasePay, 0);
 
@@ -272,6 +274,7 @@ function parsePayrollSaveData(raw: unknown): Record<string, any> {
 
 type AuthoritativePayrollSave = {
   payType: 'salary' | 'commission';
+  salaryBasisMatches?: boolean;
   settlement: ReturnType<typeof calculateFreelancerSettlement> | null;
   businessIncome: { amount: number; tax: number; net: number; contractAward: number; videoProductionIncome: number } | null;
   response: Record<string, any> | null;
@@ -653,6 +656,14 @@ async function buildAuthoritativePayrollSave(
     carryover_deduction: carryoverDeduction,
   } : null;
   if (payType !== 'commission') {
+    const netSalary = monthAccounting.net_salary ?? null;
+    let salaryBasisMatches = (submittedResponse?.summary?.net_salary ?? null) === netSalary;
+    if (salaryBasisMatches && netSalary !== null) {
+      const unpaidLeave = await calculateUnpaidLeavePayrollSettlement(
+        db, userId, month, monthAccounting.salary, monthAccounting.position_allowance, netSalary,
+      );
+      salaryBasisMatches = submittedResponse?.summary?.unpaid_leave_deduction === unpaidLeave.unpaid_leave_deduction;
+    }
     const externalVideoProductionIncome = isExternalVideoProductionAssignee(targetUser)
       ? videoProductionSummary.total_amount
       : 0;
@@ -661,6 +672,7 @@ async function buildAuthoritativePayrollSave(
       : null;
     return {
       payType,
+      salaryBasisMatches,
       settlement: null,
       businessIncome: externalVideoProductionSettlement ? {
         amount: externalVideoProductionSettlement.grossIncome,
@@ -838,8 +850,8 @@ export async function lockPaidPayrollSaves(db: D1Database): Promise<{ scanned: n
   });
   if (due.length === 0) return { scanned: rows.results?.length || 0, locked: 0 };
   const results = await db.batch(due.map((row) => db.prepare(
-    "UPDATE payroll_saves SET locked = 1, updated_at = datetime('now') WHERE id = ? AND locked = 0"
-  ).bind(row.id)));
+    "UPDATE payroll_saves SET locked = 1, updated_at = datetime('now') WHERE id = ? AND locked = 0 AND data = ?"
+  ).bind(row.id, row.data)));
   return {
     scanned: rows.results?.length || 0,
     locked: results.reduce((sum, result) => sum + Number(result.meta?.changes || 0), 0),
@@ -1104,6 +1116,7 @@ payroll.get('/:userId', requirePayrollAccess, async (c) => {
   const salaryBonusMonths = bonusMonths.filter((ym) => payTypeForMonth(ym) === 'salary');
   const bonusStandardSales = isPayoutMonth ? payrollMoney(standardSales * (salaryBonusMonths.length / 2), month) : standardSales;
   const positionAllowance = accounting?.position_allowance || 0;
+  const netSalary = isCommission ? null : accounting?.net_salary ?? null;
 
   // 무급휴가 공제 계산:
   // - 일반 단기 무급휴가는 해당 월과 겹치는 영업일만 시간제로 공제한다.
@@ -1114,10 +1127,13 @@ payroll.get('/:userId', requirePayrollAccess, async (c) => {
     month,
     salary,
     positionAllowance,
+    netSalary,
   );
   const unpaidLeaveHours = unpaidLeaveSettlement.unpaid_leave_hours;
   const unpaidLeaveDays = unpaidLeaveSettlement.unpaid_leave_days;
   const unpaidLeaveDeduction = unpaidLeaveSettlement.unpaid_leave_deduction;
+  const grossUnpaidLeaveDeduction = netSalary === null ? unpaidLeaveDeduction
+    : (await calculateUnpaidLeavePayrollSettlement(db, userId, month, salary, positionAllowance)).unpaid_leave_deduction;
 
   // 본사관리 인원은 실적 기반 성과금 없음
   const isHQ = normalizeBranchName(user.branch) === '본사관리' || ['ceo', 'cc_ref', 'accountant', 'accountant_asst'].includes(user.role);
@@ -1236,8 +1252,8 @@ payroll.get('/:userId', requirePayrollAccess, async (c) => {
   const contractAward = (contractAwardPeriod.isAwardMonth && !isHQ)
     ? await calculateContractAwardForUser(db, userId, month)
     : { rank: null, count: 0, award: 0, total_amount: 0 };
-  const joiningSettlement = buildJoiningSettlement(user, month, salary, positionAllowance);
-  const terminationSettlement = await buildTerminationSettlement(db, userId, user, month, salary, positionAllowance);
+  const joiningSettlement = buildJoiningSettlement(user, month, salary, positionAllowance, netSalary);
+  const terminationSettlement = await buildTerminationSettlement(db, userId, user, month, salary, positionAllowance, netSalary);
 
   const payrollResponse = {
     user,
@@ -1292,6 +1308,7 @@ payroll.get('/:userId', requirePayrollAccess, async (c) => {
       excess: bonusExcess,
       bonus,
       salary,
+      net_salary: netSalary,
       position_allowance: positionAllowance,
       base_pay: salary + positionAllowance,
       unpaid_leave_hours: unpaidLeaveHours,
@@ -1308,7 +1325,7 @@ payroll.get('/:userId', requirePayrollAccess, async (c) => {
       } : null,
       hourly_unpaid_leave_hours: unpaidLeaveSettlement.hourly_unpaid_leave_hours,
       hourly_unpaid_leave_deduction: unpaidLeaveSettlement.hourly_unpaid_leave_deduction,
-      company_profit: totalSales - totalRefund - salary - positionAllowance - bonus + unpaidLeaveDeduction,
+      company_profit: totalSales - totalRefund - salary - positionAllowance - bonus + grossUnpaidLeaveDeduction,
     },
   };
 
@@ -1478,6 +1495,9 @@ payroll.post('/save', requireRole(...ACCOUNTING_ROLES), async (c) => {
     submittedSnapshot?.response || null,
   );
   if (!authoritative) return c.json({ error: '사용자를 찾을 수 없습니다.' }, 404);
+  if (authoritative.salaryBasisMatches === false) {
+    return c.json({ error: '급여 지급 기준 또는 무급휴가 내역이 변경되었습니다. 화면을 새로고침한 뒤 저장해주세요.' }, 409);
+  }
   if (requestedPayType !== authoritative.payType) {
     return c.json({ error: '현재 급여형과 저장 요청의 급여형이 일치하지 않습니다. 화면을 새로고침해주세요.' }, 409);
   }
@@ -1590,6 +1610,9 @@ payroll.post('/lock', requireRole('master', 'accountant'), async (c) => {
       : null;
     if (!authoritative || authoritative.payType !== existing.pay_type) {
       return c.json({ error: '현재 급여형 또는 계약포상 기준과 저장된 정산이 다릅니다. 정산을 다시 저장한 뒤 확정해주세요.' }, 409);
+    }
+    if (authoritative.salaryBasisMatches === false) {
+      return c.json({ error: '급여 지급 기준 또는 무급휴가 내역이 변경되었습니다. 정산을 다시 저장한 뒤 확정해주세요.' }, 409);
     }
     if (!payrollSalesCandidatesMatch(
       existingData.payroll_sales_candidates,
